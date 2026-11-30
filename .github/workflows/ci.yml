@@ -47,7 +47,8 @@ jobs:
           docker exec "$BUILD" bash -euc '
             apt-get update
             apt-get install -y --no-install-recommends \
-              ca-certificates rustc cargo rustfmt rust-clippy build-essential libpam0g-dev lintian
+              ca-certificates rustc cargo rustfmt rust-clippy build-essential libpam0g-dev lintian \
+              pkg-config libssl-dev
             rustc --version
             make tools'
 
