@@ -16,8 +16,10 @@ build:
 	$(CARGO) build --release $(CARGO_FLAGS)
 	cp target/release/libpam_swiyu.so target/release/pam_swiyu.so
 
-## test: unit and integration tests
+## test: unit and integration tests. `cargo test` builds only the rlib, so the cdylib that
+## tests/pam_stack.rs loads through libpam is built first.
 test:
+	$(CARGO) build $(CARGO_FLAGS)
 	$(CARGO) test $(CARGO_FLAGS)
 
 ## lint: clippy on all targets, warnings are errors
