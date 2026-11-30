@@ -26,16 +26,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use support::{PamConv, module_path, pam_authenticate, pam_end, pam_start_confdir};
+use support::{
+    PAM_AUTH_ERR, PamConv, module_path, pam_authenticate, pam_end, pam_start_confdir,
+    refuse_conversation,
+};
 
 mod support;
 
-const PAM_AUTH_ERR: c_int = 7;
-const PAM_CONV_ERR: c_int = 19;
-
 unsafe extern "C" {
-    fn pthread_key_create(key: *mut u32, dtor: Option<unsafe extern "C" fn(*mut c_void)>)
-    -> c_int;
+    fn pthread_key_create(key: *mut u32, dtor: Option<unsafe extern "C" fn(*mut c_void)>) -> c_int;
     fn pthread_setspecific(key: u32, value: *const c_void) -> c_int;
 }
 
@@ -67,16 +66,6 @@ unsafe extern "C" fn hold(_value: *mut c_void) {
     while !UNLOAD_DONE.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(10) {
         std::hint::spin_loop();
     }
-}
-
-/// A conversation function that refuses every prompt.
-extern "C" fn refuse_conversation(
-    _num_msg: c_int,
-    _msg: *mut *const c_void,
-    _resp: *mut *mut c_void,
-    _appdata: *mut c_void,
-) -> c_int {
-    PAM_CONV_ERR
 }
 
 /// A temporary PAM config directory with two services: `swiyu` uses the module with `config`,
@@ -142,7 +131,9 @@ fn thread_exit_after_unload_does_not_crash() {
     let key = hold_key();
     let setup = support::Setup::new(&support::closed_origin(), "");
     if setup.owner() != 0 {
-        eprintln!("skipped: the module refuses a config not owned by root, so this runs only as root");
+        eprintln!(
+            "skipped: the module refuses a config not owned by root, so this runs only as root"
+        );
         return;
     }
     let dir = services(&setup.config());
@@ -178,7 +169,9 @@ fn concurrent_login_threads_do_not_crash() {
     hold_key();
     let setup = support::Setup::new(&support::closed_origin(), "");
     if setup.owner() != 0 {
-        eprintln!("skipped: the module refuses a config not owned by root, so this runs only as root");
+        eprintln!(
+            "skipped: the module refuses a config not owned by root, so this runs only as root"
+        );
         return;
     }
     let dir = services(&setup.config());

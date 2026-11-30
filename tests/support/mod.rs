@@ -13,8 +13,8 @@
 )]
 
 use base64::Engine as _;
-use core::ffi::{c_char, c_int, c_void};
 use base64::engine::general_purpose::STANDARD;
+use core::ffi::{c_char, c_int, c_void};
 use native_tls::{Identity, TlsAcceptor};
 use std::fs;
 use std::io::{Read, Write};
@@ -51,10 +51,28 @@ unsafe extern "C" {
     pub fn pam_end(pamh: *mut c_void, status: c_int) -> c_int;
 }
 
+/// `PAM_AUTH_ERR`: authentication denied.
+pub const PAM_AUTH_ERR: c_int = 7;
+/// `PAM_CONV_ERR`: the conversation failed.
+pub const PAM_CONV_ERR: c_int = 19;
+
+/// A conversation function that refuses every prompt.
+pub extern "C" fn refuse_conversation(
+    _num_msg: c_int,
+    _msg: *mut *const c_void,
+    _resp: *mut *mut c_void,
+    _appdata: *mut c_void,
+) -> c_int {
+    PAM_CONV_ERR
+}
+
 /// The cdylib that `cargo build` puts in `target/<profile>/libpam_swiyu.so`, found by walking up
 /// from this test binary. Older cargo puts tests in `target/<profile>/deps/`, newer cargo deeper
 /// under `target/<profile>/build/`.
-#[allow(clippy::panic, reason = "test support: a missing module aborts the test")]
+#[allow(
+    clippy::panic,
+    reason = "test support: a missing module aborts the test"
+)]
 pub fn module_path() -> PathBuf {
     let exe = std::env::current_exe().expect("test binary path");
     // `cargo test` builds only the rlib, never the cdylib, so the module must be built first:

@@ -16,24 +16,15 @@ use core::ffi::{c_char, c_int, c_void};
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-use support::{PamConv, module_path, pam_authenticate, pam_end, pam_start_confdir};
+use support::{
+    PAM_AUTH_ERR, PAM_CONV_ERR, PamConv, module_path, pam_authenticate, pam_end, pam_start_confdir,
+    refuse_conversation,
+};
 
 const PAM_SUCCESS: c_int = 0;
-const PAM_AUTH_ERR: c_int = 7;
-const PAM_CONV_ERR: c_int = 19;
 const PAM_IGNORE: c_int = 25;
 const PAM_ESTABLISH_CRED: c_int = 0x2;
 const PAM_UPDATE_AUTHTOK: c_int = 0x2000;
-
-/// A conversation function that refuses every prompt.
-extern "C" fn refuse_conversation(
-    _num_msg: c_int,
-    _msg: *mut *const c_void,
-    _resp: *mut *mut c_void,
-    _appdata: *mut c_void,
-) -> c_int {
-    PAM_CONV_ERR
-}
 
 #[link(name = "pam")]
 unsafe extern "C" {
