@@ -1,9 +1,17 @@
 //! PAM service-module ABI (Linux-PAM), as described in `contracts/pam-abi.md`.
 //!
-//! Return codes are copied from Linux-PAM's `security/_pam_types.h`. Only the codes this
-//! module uses or must never return are defined.
+//! Return codes and constants are copied from Linux-PAM's `security/_pam_types.h`. Only the
+//! codes this module uses or must never return are defined.
+//!
+//! `pam_sm_authenticate` runs one verification (see [`crate::auth`]): it shows the QR code
+//! through the application's conversation function, polls the verifier and logs the outcome.
+//! Every entry point still denies every request.
 
-use core::ffi::{c_char, c_int};
+use crate::log::{self, Denial};
+use crate::{auth, config};
+use core::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::CString;
+use std::path::PathBuf;
 
 /// Opaque PAM handle (`pam_handle_t`). Only ever used behind a raw pointer, never dereferenced.
 #[repr(C)]
@@ -26,6 +34,58 @@ pub const PAM_CRED_ERR: c_int = 17;
 pub const PAM_AUTHTOK_ERR: c_int = 20;
 /// `PAM_IGNORE`: "ignore this module". Not a failure, so the module never returns it.
 pub const PAM_IGNORE: c_int = 25;
+
+/// `PAM_SILENT`: the application asked for no messages, so the QR code cannot be shown.
+pub const PAM_SILENT: c_int = 0x8000;
+
+/// `PAM_CONV`: the item type of the application's conversation function.
+const PAM_CONV: c_int = 5;
+/// `PAM_PROMPT_ECHO_OFF`: a prompt whose answer is not echoed.
+const PAM_PROMPT_ECHO_OFF: c_int = 1;
+/// `PAM_TEXT_INFO`: an informational message.
+const PAM_TEXT_INFO: c_int = 4;
+
+/// Module argument that names the configuration file: `config=<path>`.
+const CONFIG_ARG: &[u8] = b"config=";
+
+/// `struct pam_message`.
+#[repr(C)]
+struct PamMessage {
+    msg_style: c_int,
+    msg: *const c_char,
+}
+
+/// `struct pam_response`.
+#[repr(C)]
+struct PamResponse {
+    resp: *mut c_char,
+    resp_retcode: c_int,
+}
+
+/// The conversation function: `int (*conv)(int, const struct pam_message **,
+/// struct pam_response **, void *)`.
+type ConvFn = unsafe extern "C" fn(
+    c_int,
+    *mut *const PamMessage,
+    *mut *mut PamResponse,
+    *mut c_void,
+) -> c_int;
+
+/// `struct pam_conv`.
+#[repr(C)]
+struct PamConv {
+    conv: Option<ConvFn>,
+    appdata_ptr: *mut c_void,
+}
+
+#[link(name = "pam")]
+unsafe extern "C" {
+    fn pam_get_item(pamh: *const PamHandle, item_type: c_int, item: *mut *const c_void) -> c_int;
+}
+
+unsafe extern "C" {
+    fn free(p: *mut c_void);
+}
 
 // Test-only switch that makes the placeholder body panic, so tests can prove that no entry
 // point lets a panic escape (FR-008). It does not exist in non-test builds.
@@ -53,16 +113,128 @@ fn deny(code: c_int) -> c_int {
     code
 }
 
-/// PAM authentication (`pam_sm_authenticate`). Always returns `PAM_AUTH_ERR`; never lets a
-/// panic cross the C boundary.
+/// PAM authentication (`pam_sm_authenticate`).
+///
+/// Reads an optional `config=<path>` module argument (default
+/// `/etc/security/pam_swiyu.conf`), starts a verification at the configured verifier, shows
+/// its QR code through the conversation function and polls for the result. The outcome is
+/// logged through `pam_syslog`. Always returns `PAM_AUTH_ERR`, even for a verified
+/// presentation, until account binding exists; never lets a panic cross the C boundary.
 #[unsafe(no_mangle)]
 pub extern "C" fn pam_sm_authenticate(
-    _pamh: *mut PamHandle,
-    _flags: c_int,
-    _argc: c_int,
-    _argv: *const *const c_char,
+    pamh: *mut PamHandle,
+    flags: c_int,
+    argc: c_int,
+    argv: *const *const c_char,
 ) -> c_int {
-    guard(PAM_AUTH_ERR, || deny(PAM_AUTH_ERR))
+    guard(PAM_AUTH_ERR, || authenticate(pamh, flags, argc, argv))
+}
+
+/// Body of [`pam_sm_authenticate`].
+fn authenticate(
+    pamh: *mut PamHandle,
+    flags: c_int,
+    argc: c_int,
+    argv: *const *const c_char,
+) -> c_int {
+    let code = deny(PAM_AUTH_ERR);
+    if pamh.is_null() {
+        return code;
+    }
+    // SAFETY: libpam passes argc entries of argv, each a NUL-terminated string or null, and
+    // keeps them alive for the duration of this call.
+    let path = unsafe { config_arg(argc, argv) }.unwrap_or_else(|| config::DEFAULT_PATH.into());
+    let denial = if flags & PAM_SILENT != 0 {
+        Denial::NoConversation("PAM_SILENT is set")
+    } else {
+        auth::run(
+            &path,
+            0,
+            |qr, text| converse(pamh, qr, text),
+            |level, msg| log::write(pamh, level, msg),
+        )
+    };
+    log::write(pamh, denial.level(), &denial.message());
+    code
+}
+
+/// Returns the path of the last `config=<path>` argument, if any.
+///
+/// # Safety
+///
+/// `argv` must be null or point to `argc` entries, each null or a valid NUL-terminated
+/// string.
+unsafe fn config_arg(argc: c_int, argv: *const *const c_char) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let count = usize::try_from(argc).ok()?;
+    if argv.is_null() {
+        return None;
+    }
+    let mut found = None;
+    for i in 0..count {
+        // SAFETY: argv has argc entries (caller contract) and i < argc.
+        let arg = unsafe { *argv.add(i) };
+        if arg.is_null() {
+            continue;
+        }
+        // SAFETY: a non-null entry is a valid NUL-terminated string (caller contract).
+        let bytes = unsafe { CStr::from_ptr(arg) }.to_bytes();
+        if let Some(path) = bytes.strip_prefix(CONFIG_ARG) {
+            found = Some(PathBuf::from(std::ffi::OsStr::from_bytes(path)));
+        }
+    }
+    found
+}
+
+/// Sends the QR code as `PAM_TEXT_INFO` and `text` as `PAM_PROMPT_ECHO_OFF` in one call to
+/// the application's conversation function. Returns true only if the call succeeded.
+fn converse(pamh: *mut PamHandle, qr: &str, text: &str) -> bool {
+    let (Ok(qr), Ok(text)) = (CString::new(qr), CString::new(text)) else {
+        return false;
+    };
+    let mut item: *const c_void = core::ptr::null();
+    // SAFETY: pamh is the non-null handle libpam passed to the entry point; item is a valid
+    // out pointer.
+    let rc = unsafe { pam_get_item(pamh, PAM_CONV, &mut item) };
+    if rc != PAM_SUCCESS || item.is_null() {
+        return false;
+    }
+    // SAFETY: for PAM_CONV, libpam stores a pointer to the application's struct pam_conv,
+    // which lives at least as long as the PAM transaction.
+    let conv = unsafe { &*item.cast::<PamConv>() };
+    let Some(func) = conv.conv else {
+        return false;
+    };
+    let messages = [
+        PamMessage {
+            msg_style: PAM_TEXT_INFO,
+            msg: qr.as_ptr(),
+        },
+        PamMessage {
+            msg_style: PAM_PROMPT_ECHO_OFF,
+            msg: text.as_ptr(),
+        },
+    ];
+    let mut pointers: [*const PamMessage; 2] = [&messages[0], &messages[1]];
+    let mut responses: *mut PamResponse = core::ptr::null_mut();
+    // SAFETY: the conversation function comes from the application; the message array and
+    // the strings it points to outlive the call, and responses is a valid out pointer.
+    let rc = unsafe { func(2, pointers.as_mut_ptr(), &mut responses, conv.appdata_ptr) };
+    if !responses.is_null() {
+        for i in 0..2 {
+            // SAFETY: on return the application hands over an array of num_msg responses,
+            // allocated with malloc, whose resp strings are malloc'd or null.
+            unsafe {
+                let r = responses.add(i);
+                if !(*r).resp.is_null() {
+                    free((*r).resp.cast());
+                }
+            }
+        }
+        // SAFETY: the array itself was allocated with malloc and is now ours to free.
+        unsafe { free(responses.cast()) };
+    }
+    rc == PAM_SUCCESS
 }
 
 /// PAM credential setting (`pam_sm_setcred`). Always returns `PAM_CRED_ERR`; never lets a
@@ -274,6 +446,29 @@ mod tests {
         for (name, f, want) in ENTRY_POINTS {
             let _inject = InjectPanic::on();
             assert_fails_closed(name, call_plain(f), want);
+        }
+    }
+
+    #[test]
+    fn config_arg_takes_the_last_config_entry() {
+        let args = [c"debug", c"config=/a.conf", c"x=y", c"config=/b.conf"];
+        let mut ptrs: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();
+        ptrs.insert(1, core::ptr::null());
+        let argc = c_int::try_from(ptrs.len()).unwrap();
+        // SAFETY: ptrs holds argc entries, each null or a static C string.
+        let got = unsafe { config_arg(argc, ptrs.as_ptr()) };
+        assert_eq!(got, Some(PathBuf::from("/b.conf")));
+    }
+
+    #[test]
+    fn config_arg_handles_missing_arguments() {
+        let ptrs = [c"debug".as_ptr()];
+        // SAFETY: null argv, negative or zero argc, or one valid entry.
+        unsafe {
+            assert_eq!(config_arg(0, core::ptr::null()), None);
+            assert_eq!(config_arg(3, core::ptr::null()), None);
+            assert_eq!(config_arg(-1, ptrs.as_ptr()), None);
+            assert_eq!(config_arg(1, ptrs.as_ptr()), None);
         }
     }
 

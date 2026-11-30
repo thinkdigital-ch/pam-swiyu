@@ -23,9 +23,10 @@ make deb     # builds target/debian/libpam-swiyu_<version>_amd64.deb and runs li
 | `/etc/security/pam_swiyu.conf` | root:root | 0600 | yes |
 | `/usr/share/doc/libpam-swiyu/copyright` | root:root | 0644 | no |
 | `/usr/share/doc/libpam-swiyu/changelog.gz` | root:root | 0644 | no |
+| `/usr/share/doc/libpam-swiyu/examples/query.example.json` | root:root | 0644 | no |
 | `/usr/share/lintian/overrides/libpam-swiyu` | root:root | 0644 | no |
 
-The package has **no maintainer scripts** (`preinst`, `postinst`, `prerm`, `postrm`), so installing, upgrading or removing it **never touches `/etc/pam.d/`**. It depends on `libc6` and `libpam-runtime`.
+The package has **no maintainer scripts** (`preinst`, `postinst`, `prerm`, `postrm`), so installing, upgrading or removing it **never touches `/etc/pam.d/`**. It depends on `libc6`, `libpam0g` and `libssl3t64` (detected from the module's shared libraries) and on `libpam-runtime`.
 
 ## The configuration file
 
@@ -44,11 +45,34 @@ The file must stay `root:root` with mode `0600`, because later releases may stor
 
 ```bash
 docker run --rm -v "$PWD:/src:ro" -w /src ubuntu:26.04 \
-  bash packaging/tests/install-smoke.sh target/debian/libpam-swiyu_0.1.0_amd64.deb
+  bash packaging/tests/install-smoke.sh target/debian/libpam-swiyu_0.2.2_amd64.deb
 ```
 
 CI runs the same script in a fresh `ubuntu:26.04` container for every pull request.
 
 ## Turning the module on
 
-The package only installs the module. Adding `pam_swiyu.so` to a PAM stack in `/etc/pam.d/` is a deliberate, manual step that a later release will document. This release denies every request, so it must not be added to any PAM stack.
+The package only installs the module. Adding `pam_swiyu.so` to a PAM stack in `/etc/pam.d/` is a deliberate, manual step. This release denies every request, even a verified one, so never add it as `required` or `sufficient` to a stack you log in with.
+
+To try it out, add it as `optional` in front of the normal password check. It shows the QR code and logs the outcome, and the password prompt follows as before. For SSH, in `/etc/pam.d/sshd`:
+
+```
+auth optional pam_swiyu.so
+@include common-auth
+```
+
+The QR code needs keyboard-interactive login, which Ubuntu turns off. Turn it on with a low-numbered file, because sshd keeps the first value it reads:
+
+```bash
+echo 'KbdInteractiveAuthentication yes' > /etc/ssh/sshd_config.d/10-swiyu.conf
+sshd -t && systemctl restart ssh
+```
+
+Log in without public-key login, which would otherwise succeed before PAM runs, and follow the log on the server:
+
+```bash
+ssh -o PubkeyAuthentication=no -o PreferredAuthentications=keyboard-interactive user@host
+journalctl -g pam_swiyu -f
+```
+
+To undo it, remove the `pam_swiyu.so` line and `10-swiyu.conf`, then restart ssh.
