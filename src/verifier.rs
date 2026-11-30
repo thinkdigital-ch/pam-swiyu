@@ -107,7 +107,9 @@ impl Client {
     }
 
     /// Asks for the state of verification `id`: `GET {verifier_url}/api/verifications/{id}`.
-    pub fn poll(&self, id: &str, deadline: Instant) -> Result<State, Denial> {
+    /// Also returns the raw answer, from which [`parse_claims`] reads the claims of a
+    /// [`State::Success`] answer. The body is never logged: it holds personal data.
+    pub fn poll(&self, id: &str, deadline: Instant) -> Result<(State, Vec<u8>), Denial> {
         if !valid_id(id) {
             return Err(Denial::Malformed("invalid id"));
         }
@@ -122,7 +124,8 @@ impl Client {
             req = req.header("Authorization", format!("Bearer {}", token.expose()));
         }
         let body = self.finish("poll", req.call())?;
-        parse_state(&body)
+        let state = parse_state(&body)?;
+        Ok((state, body))
     }
 
     /// Checks the status and reads the body, capped at [`MAX_BODY`].
@@ -240,6 +243,67 @@ pub fn parse_state(body: &[u8]) -> Result<State, Denial> {
     })
 }
 
+/// The claims of a verified credential (research R1), as presented. `Debug` prints `***`:
+/// they are personal data and are never logged.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Claims {
+    /// `given_name`.
+    pub given_name: String,
+    /// `family_name`.
+    pub family_name: String,
+    /// `birth_date`, not yet checked.
+    pub birth_date: String,
+}
+
+impl core::fmt::Debug for Claims {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Claims(***)")
+    }
+}
+
+/// Reads the claims from a `SUCCESS` poll answer, at
+/// `wallet_response.credential_subject_data` (research R1). That must hold exactly one
+/// credential id whose list holds exactly one object, with `given_name`, `family_name` and
+/// `birth_date` as strings. Other claims and fields are ignored. Errors are fixed reasons.
+pub fn parse_claims(body: &[u8]) -> Result<Claims, &'static str> {
+    if body.len() > MAX_BODY {
+        return Err("answer larger than 64 KiB");
+    }
+    let answer: serde_json::Value =
+        serde_json::from_slice(body).map_err(|_| "answer is not JSON")?;
+    let data = answer
+        .get("wallet_response")
+        .and_then(|w| w.get("credential_subject_data"))
+        .and_then(serde_json::Value::as_object)
+        .ok_or("no credential subject data")?;
+    let mut ids = data.values();
+    let (Some(list), None) = (ids.next(), ids.next()) else {
+        return Err(if data.is_empty() {
+            "no credential"
+        } else {
+            "more than one credential"
+        });
+    };
+    let list = list.as_array().ok_or("credential list is not a list")?;
+    let subject = match list.as_slice() {
+        [one] => one.as_object().ok_or("credential is not an object")?,
+        [] => return Err("no credential"),
+        _ => return Err("more than one credential"),
+    };
+    let claim = |name: &str, reason: &'static str| -> Result<String, &'static str> {
+        subject
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .ok_or(reason)
+    };
+    Ok(Claims {
+        given_name: claim("given_name", "given_name missing or not a string")?,
+        family_name: claim("family_name", "family_name missing or not a string")?,
+        birth_date: claim("birth_date", "birth_date missing or not a string")?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,5 +395,127 @@ mod tests {
         malformed(parse_state(br#"{"id":"a"}"#));
         malformed(parse_state(b"[]"));
         malformed(parse_state(b""));
+    }
+
+    fn answer(data: serde_json::Value) -> Vec<u8> {
+        serde_json::json!({
+            "id": "a",
+            "state": "SUCCESS",
+            "wallet_response": {"credential_subject_data": data}
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    fn subject() -> serde_json::Value {
+        serde_json::json!({"given_name": "Zoë", "family_name": "Müller", "birth_date": "1990-04-01"})
+    }
+
+    #[test]
+    fn claims_valid() {
+        let c = parse_claims(&answer(serde_json::json!({"login": [subject()]}))).unwrap();
+        assert_eq!(c.given_name, "Zoë");
+        assert_eq!(c.family_name, "Müller");
+        assert_eq!(c.birth_date, "1990-04-01");
+        // Any DCQL id works.
+        assert!(parse_claims(&answer(serde_json::json!({"other": [subject()]}))).is_ok());
+        assert_eq!(
+            parse_state(&answer(serde_json::json!({}))),
+            Ok(State::Success)
+        );
+    }
+
+    #[test]
+    fn claims_extra_ignored() {
+        let mut s = subject();
+        s["nationality"] = "CH".into();
+        s["age_over_18"] = true.into();
+        let c = parse_claims(&answer(serde_json::json!({"login": [s]}))).unwrap();
+        assert_eq!(c.given_name, "Zoë");
+    }
+
+    #[test]
+    fn claims_missing_subject_data() {
+        let no = Err("no credential subject data");
+        assert_eq!(parse_claims(br#"{"state":"SUCCESS"}"#), no);
+        assert_eq!(
+            parse_claims(br#"{"state":"SUCCESS","wallet_response":{}}"#),
+            no
+        );
+        assert_eq!(parse_claims(&answer(serde_json::Value::Null)), no);
+        assert_eq!(parse_claims(&answer(serde_json::json!([subject()]))), no);
+        assert_eq!(
+            parse_claims(&answer(serde_json::json!({}))),
+            Err("no credential")
+        );
+        assert_eq!(parse_claims(b"not json"), Err("answer is not JSON"));
+    }
+
+    #[test]
+    fn claims_two_ids() {
+        let data = serde_json::json!({"a": [subject()], "b": [subject()]});
+        assert_eq!(parse_claims(&answer(data)), Err("more than one credential"));
+    }
+
+    #[test]
+    fn claims_list_shapes() {
+        let two = serde_json::json!({"login": [subject(), subject()]});
+        assert_eq!(parse_claims(&answer(two)), Err("more than one credential"));
+        let empty = serde_json::json!({"login": []});
+        assert_eq!(parse_claims(&answer(empty)), Err("no credential"));
+        let bare = serde_json::json!({"login": subject()});
+        assert_eq!(
+            parse_claims(&answer(bare)),
+            Err("credential list is not a list")
+        );
+        let not_obj = serde_json::json!({"login": ["x"]});
+        assert_eq!(
+            parse_claims(&answer(not_obj)),
+            Err("credential is not an object")
+        );
+    }
+
+    #[test]
+    fn claims_missing_or_not_string() {
+        for (name, reason) in [
+            ("given_name", "given_name missing or not a string"),
+            ("family_name", "family_name missing or not a string"),
+            ("birth_date", "birth_date missing or not a string"),
+        ] {
+            let mut s = subject();
+            s.as_object_mut().unwrap().remove(name);
+            assert_eq!(
+                parse_claims(&answer(serde_json::json!({"login": [s]}))),
+                Err(reason)
+            );
+            for bad in [
+                serde_json::json!(5),
+                serde_json::json!(null),
+                serde_json::json!(["x"]),
+            ] {
+                let mut s = subject();
+                s[name] = bad;
+                assert_eq!(
+                    parse_claims(&answer(serde_json::json!({"login": [s]}))),
+                    Err(reason)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn claims_debug_is_redacted() {
+        let c = parse_claims(&answer(serde_json::json!({"login": [subject()]}))).unwrap();
+        assert_eq!(format!("{c:?}"), "Claims(***)");
+    }
+
+    #[test]
+    fn claims_oversized() {
+        let pad = "x".repeat(MAX_BODY);
+        let body = format!(r#"{{"state":"SUCCESS","pad":"{pad}"}}"#);
+        assert_eq!(
+            parse_claims(body.as_bytes()),
+            Err("answer larger than 64 KiB")
+        );
     }
 }

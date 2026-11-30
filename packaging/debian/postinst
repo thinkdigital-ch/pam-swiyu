@@ -1,0 +1,45 @@
+#!/bin/sh
+# postinst for libpam-swiyu.
+#
+# Creates the account binding key file /etc/security/swiyu-keys.toml with one random key when
+# the file does not exist (specs/003-credential-account-binding FR-013, research R9). An
+# existing file is never changed, and no script ever deletes it: every binding depends on it,
+# so a lost key file means enrolling every account again. Never touches /etc/pam.d/.
+set -e
+
+KEYS=/etc/security/swiyu-keys.toml
+
+if [ "$1" = "configure" ] && [ ! -e "$KEYS" ] && [ ! -L "$KEYS" ]; then
+    umask 077
+    tmp=$(mktemp /etc/security/.swiyu-keys.XXXXXX)
+    trap 'rm -f "$tmp"' EXIT
+    # 32 bytes from the kernel CSPRNG, standard base64 with padding: 44 characters.
+    key=$(head -c 32 /dev/urandom | base64 -w 0)
+    if [ "${#key}" -ne 44 ]; then
+        echo "libpam-swiyu: could not generate a binding key" >&2
+        exit 1
+    fi
+    cat >"$tmp" <<EOF
+# Account binding keys for pam_swiyu (generated at installation).
+#
+# Each enrolled account stores swiyu1.<key id>.<hash>; the hash is made with the key named
+# there. New enrollments use the "active" key. Keep every key that a stored binding still
+# names. Deleting this file, or a key in it, makes those bindings fail: every such account
+# must then be enrolled again with swiyu-enroll.
+#
+# Must stay owned by root with no group or other access (mode 0600).
+
+active = "k1"
+
+[keys]
+k1 = "$key"
+EOF
+    chown root:root "$tmp"
+    chmod 600 "$tmp"
+    sync "$tmp"
+    # -n: never replace a key file that appeared in the meantime. Some mv versions then exit
+    # non-zero; that is fine as long as a key file is in place.
+    mv -n "$tmp" "$KEYS" || [ -e "$KEYS" ]
+fi
+
+exit 0

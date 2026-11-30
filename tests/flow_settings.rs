@@ -1,5 +1,8 @@
 //! User Story 3: each setting changes behavior as the spec says (FR-002, FR-003, FR-005,
 //! FR-008, FR-014). Drives `auth::run` against the stand-in verifier.
+//!
+//! Feature 003 (T011): `binding_source` and `keys_file`, and the checks on the key file
+//! (FR-001, FR-008, FR-012).
 
 #![allow(clippy::expect_used, reason = "test code")]
 
@@ -7,31 +10,54 @@ mod support;
 
 use pam_swiyu::auth;
 use pam_swiyu::log::{Denial, Level};
-use support::{ID, QUERY, Recorded, Reply, Setup, StandIn};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use support::{
+    BIRTH, FAMILY, GIVEN, ID, KEY_K1, KEY_K2, QUERY, Recorded, Reply, Setup, StandIn, USER, value,
+};
 
 struct Outcome {
-    denial: Denial,
+    result: Result<auth::Granted, Denial>,
     requests: Vec<Recorded>,
     qr: String,
     logs: Vec<(Level, String)>,
 }
 
-/// Runs a flow that polls Pending, then Success, with `extra` config lines and `base` as the
-/// path of the verifier URL.
+/// The gecos field of [`USER`], bound to the presented person under `k1`.
+fn bound_gecos() -> String {
+    format!(
+        "Alice,,,,{}",
+        value(USER, "k1", &KEY_K1, GIVEN, FAMILY, BIRTH)
+    )
+}
+
+/// Runs a flow that polls Pending, then Success (with the bound person's claims), with
+/// `extra` config lines and `base` as the path of the verifier URL.
 fn outcome(base: &str, extra: &str) -> Outcome {
+    outcome_with(base, extra, |_| {})
+}
+
+/// Like [`outcome`], with `prepare` run on the setup before the login.
+fn outcome_with(base: &str, extra: &str, prepare: impl FnOnce(&Setup)) -> Outcome {
     let s = StandIn::start(
         Reply::started(),
-        vec![Reply::state("PENDING"), Reply::state("SUCCESS")],
+        vec![
+            Reply::state("PENDING"),
+            Reply::success_with(GIVEN, FAMILY, BIRTH),
+        ],
     );
     let setup = Setup::new(
         &format!("{}{base}", s.origin),
         &format!("poll_interval = 1\n{extra}"),
     );
+    prepare(&setup);
     let mut qr = String::new();
     let mut logs = Vec::new();
-    let denial = auth::run(
+    let result = auth::run(
         &setup.config(),
         setup.owner(),
+        USER,
+        |_| Some(bound_gecos()),
         |code, _| {
             qr = code.to_string();
             true
@@ -39,7 +65,7 @@ fn outcome(base: &str, extra: &str) -> Outcome {
         |l, m| logs.push((l, m.to_string())),
     );
     Outcome {
-        denial,
+        result,
         requests: s.requests(),
         qr,
         logs,
@@ -49,7 +75,7 @@ fn outcome(base: &str, extra: &str) -> Outcome {
 #[test]
 fn access_token_is_sent_on_every_call_when_set() {
     let o = outcome("/management", "access_token = \"tok-123\"");
-    assert_eq!(o.denial, Denial::VerifiedButUnbound { id: ID.into() });
+    assert_eq!(o.result.as_ref().map(|g| g.id.as_str()), Ok(ID));
     assert_eq!(o.requests.len(), 3);
     for r in &o.requests {
         assert_eq!(
@@ -141,4 +167,93 @@ fn debug_is_off_by_default() {
         off.logs.iter().filter(|(l, _)| *l == Level::Debug).count(),
         0
     );
+}
+
+// --- Feature 003: binding settings and the key file -----------------------------------------
+
+/// Asserts a config denial before any request reached the verifier.
+fn assert_config_denial(o: &Outcome, what: &str) {
+    assert!(
+        matches!(o.result, Err(Denial::Config { .. })),
+        "{what}: {:?}",
+        o.result.as_ref().err()
+    );
+    assert!(o.requests.is_empty(), "{what}: {:?}", o.requests);
+    assert!(o.qr.is_empty(), "{what}: a QR code was shown");
+}
+
+#[test]
+fn binding_source_gecos_grants() {
+    let o = outcome("/management", "binding_source = \"gecos\"");
+    assert_eq!(o.result.as_ref().map(|g| g.id.as_str()), Ok(ID));
+}
+
+#[test]
+fn other_binding_sources_deny_before_any_request() {
+    for source in ["ldap", "file"] {
+        let o = outcome("/management", &format!("binding_source = \"{source}\""));
+        assert_config_denial(&o, source);
+    }
+}
+
+#[test]
+fn keys_file_names_the_key_file_used() {
+    // FR-012: the config names the test key file; a key file elsewhere with another key for
+    // k1 is what the check uses, so the k1 binding no longer matches.
+    let o = outcome_with("/management", "", |setup| {
+        let text = fs::read_to_string(setup.config()).expect("config");
+        let other = setup.path("other-keys.toml");
+        setup.write(
+            "pam_swiyu.conf",
+            &text.replace(
+                &setup.keys_file().display().to_string(),
+                &other.display().to_string(),
+            ),
+        );
+        setup.keys("k1", &[("k1", KEY_K2)]);
+        fs::rename(setup.keys_file(), &other).expect("move");
+        setup.keys("k1", &[("k1", KEY_K1)]);
+    });
+    assert_eq!(o.result.err(), Some(Denial::Mismatch { id: ID.into() }));
+}
+
+#[test]
+fn missing_key_file_denies_before_any_request() {
+    let o = outcome_with("/management", "", |setup| {
+        fs::remove_file(setup.keys_file()).expect("remove");
+    });
+    assert_config_denial(&o, "missing key file");
+}
+
+#[test]
+fn group_readable_key_file_denies_before_any_request() {
+    for mode in [0o640, 0o604, 0o660] {
+        let o = outcome_with("/management", "", |setup| {
+            fs::set_permissions(setup.keys_file(), fs::Permissions::from_mode(mode))
+                .expect("chmod");
+        });
+        assert_config_denial(&o, &format!("mode {mode:o}"));
+    }
+}
+
+#[test]
+fn key_file_of_another_owner_denies_before_any_request() {
+    // Changing the owner needs root (the container and CI run as root).
+    let probe = Setup::new("https://127.0.0.1:9/management", "");
+    if probe.owner() != 0 {
+        eprintln!("skipped: needs root to change the key file's owner");
+        return;
+    }
+    let o = outcome_with("/management", "", |setup| {
+        std::os::unix::fs::chown(setup.keys_file(), Some(1), None).expect("chown");
+    });
+    assert_config_denial(&o, "owner 1");
+}
+
+#[test]
+fn unparsable_key_file_denies_before_any_request() {
+    let o = outcome_with("/management", "", |setup| {
+        setup.write("keys.toml", "active = \"k1\"\n[keys]\nk1 = \"short\"\n");
+    });
+    assert_config_denial(&o, "bad key");
 }

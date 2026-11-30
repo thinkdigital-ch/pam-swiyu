@@ -1,29 +1,40 @@
 //! User Story 1: the full flow through `auth::run` against the stand-in verifier: start, QR
-//! prompt, poll, verified, and still denied (FR-001, FR-007, FR-009, FR-012).
+//! prompt, poll, verified, and granted for a bound account (FR-001, FR-007, FR-009; feature
+//! 003 T015).
 
 mod support;
 
 use pam_swiyu::auth::{self, PROMPT};
 use pam_swiyu::log::{Denial, Level};
-use support::{Reply, Setup, StandIn};
+use support::{BIRTH, FAMILY, GIVEN, KEY_K1, Reply, Setup, StandIn, USER, value};
 
 #[test]
-fn pending_pending_success_is_verified_but_unbound() {
+fn pending_pending_success_grants_a_bound_account() {
     let standin = StandIn::start(
         Reply::started(),
         vec![
             Reply::state("PENDING"),
             Reply::state("PENDING"),
-            Reply::state("SUCCESS"),
+            Reply::success_with(GIVEN, FAMILY, BIRTH),
         ],
     );
     let setup = Setup::new(&standin.verifier_url(), "poll_interval = 1");
 
     let mut prompts = Vec::new();
     let mut logs = Vec::new();
-    let denial = auth::run(
+    let gecos = format!(
+        "Alice Example,,,,{}",
+        value(USER, "k1", &KEY_K1, GIVEN, FAMILY, BIRTH)
+    );
+    let mut looked_up = Vec::new();
+    let result = auth::run(
         &setup.config(),
         setup.owner(),
+        USER,
+        |user| {
+            looked_up.push(user.to_string());
+            Some(gecos.clone())
+        },
         |qr: &str, text: &str| {
             prompts.push((qr.to_string(), text.to_string(), standin.polls()));
             true
@@ -32,11 +43,10 @@ fn pending_pending_success_is_verified_but_unbound() {
     );
 
     assert_eq!(
-        denial,
-        Denial::VerifiedButUnbound {
-            id: support::ID.to_string()
-        }
+        result.map(|g| g.id),
+        Ok::<_, Denial>(support::ID.to_string())
     );
+    assert_eq!(looked_up, vec![USER.to_string()]);
 
     // FR-001: exactly one start request, to {verifier_url}/api/verifications.
     let requests = standin.requests();

@@ -1,8 +1,9 @@
 //! User Story 2: every problem ends in a denial (FR-004, FR-009, FR-010, FR-015, SC-002,
-//! SC-003). Drives `auth::run` against the stand-in verifier. Every config here carries an
-//! access token, and every denial message is checked for it.
+//! SC-003). Drives `auth::run` against the stand-in verifier as [`support::USER`], whose gecos
+//! field holds no binding value. Every config here carries an access token, and every denial
+//! message is checked for it.
 
-#![allow(clippy::expect_used, reason = "test code")]
+#![allow(clippy::expect_used, clippy::panic, reason = "test code")]
 
 mod support;
 
@@ -12,7 +13,12 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
-use support::{Cert, ID, Reply, Setup, StandIn};
+use support::{BIRTH, Cert, FAMILY, GIVEN, ID, Reply, Setup, StandIn, USER};
+
+/// The gecos field of [`USER`]: a full name and no binding value.
+fn unbound_gecos(_user: &str) -> Option<String> {
+    Some("Alice Example,,,".to_string())
+}
 
 const TOKEN: &str = "s3cr3t-T0KEN";
 
@@ -24,12 +30,17 @@ fn with_token(extra: &str) -> String {
 /// every log line.
 fn run_at(config: &Path, owner: u32, answer: bool) -> Denial {
     let mut logs: Vec<(Level, String)> = Vec::new();
-    let denial = auth::run(
+    let denial = match auth::run(
         config,
         owner,
+        USER,
+        unbound_gecos,
         |_, _| answer,
         |l, m| logs.push((l, m.to_string())),
-    );
+    ) {
+        Ok(g) => panic!("granted verification {}", g.id),
+        Err(d) => d,
+    };
     assert!(!denial.message().contains(TOKEN), "{denial:?}");
     for (_, m) in &logs {
         assert!(!m.contains(TOKEN), "log line leaks the token: {m}");
@@ -96,13 +107,16 @@ fn enter_after_the_deadline_denies_without_polling() {
     let d = auth::run(
         &setup.config(),
         setup.owner(),
+        USER,
+        unbound_gecos,
         |_, _| {
             std::thread::sleep(Duration::from_millis(10_200));
             true
         },
         |_, _| {},
-    );
-    assert!(matches!(d, Denial::Timeout { .. }), "{d:?}");
+    )
+    .err();
+    assert!(matches!(d, Some(Denial::Timeout { .. })), "{d:?}");
     assert_eq!(s.polls(), 0);
 }
 
@@ -222,9 +236,56 @@ fn rejected_verification_denies() {
 }
 
 #[test]
-fn verified_success_still_denies() {
-    let (_, d) = flow(Reply::started(), vec![Reply::state("SUCCESS")]);
-    assert_eq!(d, Denial::VerifiedButUnbound { id: ID.into() });
+fn verified_success_without_binding_is_unbound() {
+    let (_, d) = flow(
+        Reply::started(),
+        vec![Reply::success_with(GIVEN, FAMILY, BIRTH)],
+    );
+    assert_eq!(d, Denial::Unbound { id: ID.into() });
+}
+
+#[test]
+fn invalid_user_denies_before_any_request() {
+    let s = StandIn::start(
+        Reply::started(),
+        vec![Reply::success_with(GIVEN, FAMILY, BIRTH)],
+    );
+    let setup = Setup::new(&s.verifier_url(), &with_token(""));
+    for user in ["", "a:b", "a,b", "a\nb", "a\0b", &"a".repeat(257)] {
+        let mut prompted = false;
+        let r = auth::run(
+            &setup.config(),
+            setup.owner(),
+            user,
+            unbound_gecos,
+            |_, _| {
+                prompted = true;
+                true
+            },
+            |_, _| {},
+        );
+        assert!(
+            matches!(r, Err(Denial::NoUser(_))),
+            "{user:?}: {:?}",
+            r.err()
+        );
+        assert!(!prompted, "{user:?}: a QR code was shown");
+    }
+    assert!(s.requests().is_empty(), "{:?}", s.requests());
+}
+
+#[test]
+fn invalid_user_denies_before_reading_the_config() {
+    let setup = Setup::new("https://127.0.0.1:9/management", "");
+    let r = auth::run(
+        &setup.path("absent.conf"),
+        setup.owner(),
+        "a:b",
+        unbound_gecos,
+        |_, _| true,
+        |_, _| {},
+    );
+    assert!(matches!(r, Err(Denial::NoUser(_))), "{:?}", r.err());
 }
 
 #[test]

@@ -4,9 +4,9 @@ A PAM module (`pam_swiyu.so`) that authenticates users with **swiyu verifiable c
 
 ## Status and safety
 
-Authentication runs the whole swiyu flow: it starts a verification at the configured verifier, shows the verifier's link as a QR code, and polls for the result. **It still always denies access**, even when the verifier accepts the credential, because the module cannot yet tell which account a credential belongs to (account binding comes later). Every PAM entry point returns a PAM failure code and never `PAM_SUCCESS`. A panic inside the module is caught and also turned into a failure code, so it can never crash `sshd`, `login` or `sudo`.
+Authentication runs the whole swiyu flow: it starts a verification at the configured verifier, shows the verifier's link as a QR code, and polls for the result. **Access is granted only when the verified credential matches the account's binding** (see [Account binding](#account-binding)). Every other outcome denies: no binding, another person's credential, a rejected or timed-out verification, and any configuration or protocol error. Only authentication can grant access. Setting credentials sets nothing and succeeds, as with `pam_unix`, because `sshd` ends a session whose credentials fail. The account, session and password entry points always return a failure code. A panic inside the module is caught and turned into a failure code, so it can never crash `sshd`, `login` or `sudo`.
 
-Installing the package **never edits `/etc/pam.d/`**. Turning the module on in a PAM stack is a deliberate, manual step.
+Installing the package **never edits `/etc/pam.d/`**. Turning the module on in a PAM stack is a deliberate, manual step. [`docs/packaging.md`](docs/packaging.md#turning-the-module-on) describes the two SSH setups: `auth sufficient`, with the password as fallback (recommended), and public key plus swiyu as two factors.
 
 ## How a login looks
 
@@ -31,10 +31,47 @@ The module reads `/etc/security/pam_swiyu.conf` (TOML). The shipped file documen
 | `qr_quiet_zone` | no | `2` | Border in modules, 0 to 4 |
 | `qr_scale` | no | `compact` | `compact` or `large` |
 | `qr_colors` | no | `true` | Draw the code white on black with ANSI color codes; `false` leaves them out (right on dark themes only) |
+| `binding_source` | no | `gecos` | Where the binding is stored. Only `gecos` is supported |
+| `keys_file` | no | `/etc/security/swiyu-keys.toml` | Binding key file, absolute path |
 
 **File ownership.** All three files must be owned by root. The config file must have no group or other access (`0600` or stricter), because it holds the token. The trust anchor and the query file must not be writable by group or other. The module checks this on every login and denies otherwise. Environment variables never configure the module, and proxy variables such as `HTTPS_PROXY` are ignored.
 
 **Query file.** It holds `accepted_issuer_dids`, `dcql_query`, `verification_purpose` and `response_mode`, exactly as the verifier's `POST /api/verifications` expects them. Set `response_mode` to `direct_post.jwt`: the swiyu wallet rejects a request with an unencrypted response (`direct_post`) as invalid. The verifier only accepts a query that matches a purpose registered on it exactly. Otherwise it answers `no valid vqPS for dcql_query`, and the module denies with `HTTP 400`. A working example for the test verifier is installed as `/usr/share/doc/libpam-swiyu/examples/query.example.json`.
+
+## Account binding
+
+A login is granted only when the presented credential belongs to the account. The module computes
+
+```
+HMAC-SHA256(key, "pam-swiyu binding v1" || 0x00 || username || 0x00 || canonical_json([given_name, family_name, birth_date]))
+```
+
+and compares it with the value stored after the fourth comma of the account's gecos field (the "other" subfield), in the form `swiyu1.<key id>.<hash>`. Names are normalized first (Unicode NFC, trimmed, inner spaces collapsed, lowercase), so spelling variants of the same name match. The gecos field is world-readable, but the hash is useless without the key.
+
+**Verifier setting.** The module reads the claims from `wallet_response.credential_subject_data` in the verifier's result. The swiyu verifier returns them by default (`ADDITIONAL_AUDIT_INFORMATION_CREDENTIAL_SUBJECT_DATA_ENABLED`); keep that on, and keep `given_name`, `family_name` and `birth_date` in the query.
+
+**Enrolling an account.** Run as root:
+
+```bash
+swiyu-enroll alice            # shows the QR code; the account owner scans it; prints the value
+swiyu-enroll --write alice    # also stores it with usermod -c (accounts in /etc/passwd only)
+```
+
+The QR code and messages go to standard error, the value to standard output. `--config <path>` uses another configuration file. For accounts from a directory service, store the printed value in the directory yourself; `--write` refuses them.
+
+**The key file.** `/etc/security/swiyu-keys.toml` (or `keys_file`) holds the keys, owned by root with mode `0600`:
+
+```toml
+active = "k2"
+
+[keys]
+k1 = "q1Jx...base64 of 32 random bytes..."
+k2 = "Zt8m...base64 of 32 random bytes..."
+```
+
+The package creates it at installation with one random key `k1`, only when it does not exist, and never deletes it, not even on purge. **If the file or a key in it is lost, every account bound with that key must be enrolled again.** Back it up.
+
+**Rotating keys.** Add a new key (for example `head -c 32 /dev/urandom | base64`), make it `active`, and enroll accounts again over time. Bindings made with an older key keep working as long as that key stays listed; remove it once no account uses it.
 
 ## Logging
 
@@ -47,12 +84,13 @@ journalctl -g pam_swiyu               # or: grep pam_swiyu /var/log/auth.log (wi
 | Level | When |
 |---|---|
 | info | A verification started (with its id) |
-| notice | The verifier accepted the credential; access is still denied (no account binding yet) |
+| notice | Access granted, or the credential was verified but the account has no binding |
+| warning | The credential does not match the account's binding |
 | warning | The verification failed or timed out |
-| error | Configuration, connection, TLS or protocol problems, with the reason |
+| error | Configuration, key file, connection, TLS or protocol problems, unusable claims, a malformed binding or an unknown key id, with the reason |
 | debug | Each poll and its result, only with `debug = true` |
 
-Log messages never contain the access token or data from the presented credential.
+Log messages never contain the access token, a key, a binding hash or data from the presented credential.
 
 ## Supported targets
 
@@ -68,7 +106,7 @@ sudo apt-get install -y rustc cargo rustfmt rust-clippy build-essential libpam0g
 make tools      # installs the pinned cargo-deb, needed only for `make deb`
 ```
 
-- **Rust**: the minimum supported version is 1.93, the `rustc` that Ubuntu 26.04 ships. Ubuntu's own packages are the reference toolchain; rustup works too. An older toolchain stops the build with `pam_swiyu@0.2.2 requires rustc 1.93`.
+- **Rust**: the minimum supported version is 1.93, the `rustc` that Ubuntu 26.04 ships. Ubuntu's own packages are the reference toolchain; rustup works too. An older toolchain stops the build with `pam_swiyu@0.3.0 requires rustc 1.93`.
 - **`libpam0g-dev`**: the module logs through `pam_syslog` and talks to the login program through the PAM conversation, so it links against the system PAM library.
 - **`pkg-config`** and **`libssl-dev`**: HTTPS to the verifier uses the system OpenSSL, so Ubuntu's security updates cover it. The package depends on `libssl3t64`.
 - **`cargo-deb`** and **`lintian`**: needed only to build and check the `.deb`. `make tools` installs the `cargo-deb` version pinned in the `Makefile` (`CARGO_DEB_VERSION`); add `~/.cargo/bin` to your `PATH`.
@@ -94,10 +132,10 @@ Cargo commands take `CARGO_FLAGS`, which is empty by default. CI runs `make <tar
 
 | Path | Purpose |
 |---|---|
-| `src/` | Module source code: `lib.rs` (crate root, version), `pam.rs` (PAM entry points, conversation), `auth.rs` (the login flow), `config.rs`, `verifier.rs` (HTTPS client), `qr.rs`, `log.rs` (`pam_syslog`, denial reasons) |
-| `tests/` | Integration tests: `pam_stack.rs` runs a real PAM stack against the built module; `flow_*.rs` run the login flow against a stand-in verifier (`support/`), secured by the TEST-ONLY certificates in `fixtures/test-only/` |
+| `src/` | Module source code: `lib.rs` (crate root, version), `pam.rs` (PAM entry points, conversation), `auth.rs` (the login flow), `config.rs`, `verifier.rs` (HTTPS client), `qr.rs`, `log.rs` (`pam_syslog`, denial reasons), `binding.rs` (normalization, binding hash and value), `keys.rs` (key file), `enroll.rs` and `bin/swiyu-enroll.rs` (the enroll command) |
+| `tests/` | Integration tests: `pam_stack.rs` runs a real PAM stack against the built module; `flow_*.rs` and `enroll.rs` run the login and enroll flows against a stand-in verifier (`support/`), secured by the TEST-ONLY certificates in `fixtures/test-only/` |
 | `config/` | The default configuration file, installed as `/etc/security/pam_swiyu.conf` (TOML, `root:root`, `0600`), and `query.example.json`, installed under `/usr/share/doc/libpam-swiyu/examples/` |
-| `packaging/` | Debian packaging: copyright file, changelog template, lintian overrides, install smoke test |
+| `packaging/` | Debian packaging: copyright file, changelog template, `swiyu-enroll(8)` man page, `postinst` (creates the binding key), lintian overrides, install smoke test |
 | `docs/` | Documentation, such as `packaging.md` |
 | `.github/` | CI pipeline (GitHub Actions) |
 | `Cargo.toml` | Crate manifest, lints, `.deb` metadata, and the **only** place the version is set |

@@ -1,12 +1,13 @@
 //! The swiyu PAM module (`pam_swiyu.so`).
 //!
-//! It will authenticate users with swiyu verifiable credentials: the Swiss e-ID, or other
+//! It authenticates users with swiyu verifiable credentials: the Swiss e-ID, or other
 //! credentials issued through swiyu, including ones an organisation issues itself.
 //!
 //! Authentication starts a verification at a swiyu verifier, shows its link as a QR code and
-//! polls for the result. Until account binding exists, every PAM entry point still denies every
-//! request, including a verified one. Neither the module nor its package ever edits
-//! `/etc/pam.d/`; turning the module on is a deliberate, manual step by the administrator.
+//! polls for the result. A verified presentation grants access only when its given name, family
+//! name and birth date match the binding stored for the account (see [`binding`]); every other
+//! outcome, and every other PAM entry point, denies. Neither the module nor its package ever
+//! edits `/etc/pam.d/`; turning the module on is a deliberate, manual step by the administrator.
 
 /// The PAM service-module ABI: the `pam_sm_*` entry points that `libpam` calls.
 pub mod pam;
@@ -25,6 +26,15 @@ pub mod qr;
 
 /// The HTTPS client for the swiyu verifier management API.
 pub mod verifier;
+
+/// Account binding: normalizing the presented claims, the keyed hash and the stored value.
+pub mod binding;
+
+/// The binding key file, `/etc/security/swiyu-keys.toml`.
+pub mod keys;
+
+/// The `swiyu-enroll` command: verify a user's credential and create their binding value.
+pub mod enroll;
 
 /// The module version, `MAJOR.MINOR.PATCH`, taken from `version` in `Cargo.toml`, the only
 /// place it is written.
