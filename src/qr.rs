@@ -76,8 +76,9 @@ pub fn render(text: &str, s: &QrSettings) -> Result<String, Denial> {
 mod tests {
     use super::*;
 
-    /// The real 336-character deeplink of the test verifier (copied from `tests/support`).
-    const DEEPLINK: &str = "swiyu-verify-sandbox://?client_id=decentralized_identifier%3Adid%3Awebvh%3AQmQTi2NWzSV6aLEF97u6otJYaKX1ppxWwWMjUHJ7S7vg46%3Aidentifier-reg.trust-infra.swiyu-int.admin.ch%3Aapi%3Av1%3Adid%3A3b69a21c-0ee7-4613-af45-440bfa9fcf60&request_uri=https%3A%2F%2Flogin.test.li%2Foid4vp%2Fapi%2Frequest-object%2F5107b8dc-0483-40b7-a4e6-542f495421f5";
+    /// A deeplink with the shape and 336-character length of a real one, with a neutral host (copied from
+    /// `tests/support`).
+    const DEEPLINK: &str = "swiyu-verify-sandbox://?client_id=decentralized_identifier%3Adid%3Awebvh%3AQmQTi2NWzSV6aLEF97u6otJYaKX1ppxWwWMjUHJ7S7vg46%3Aidentifier-reg.trust-infra.swiyu-int.admin.ch%3Aapi%3Av1%3Adid%3A3b69a21c-0ee7-4613-af45-440bfa9fcf60&request_uri=https%3A%2F%2Flogin.example%2Foid4vp%2Fapi%2Frequest-object%2F5107b8dc-0483-40b7-a4e6-542f495421f5";
 
     fn settings(ecc: Ecc, quiet_zone: u8, scale: Scale) -> QrSettings {
         QrSettings {

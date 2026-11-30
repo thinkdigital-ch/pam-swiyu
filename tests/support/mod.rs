@@ -30,8 +30,8 @@ pub fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test-only")
 }
 
-/// The real 336-character deeplink the test verifier returned on 2026-11-30.
-pub const DEEPLINK: &str = "swiyu-verify-sandbox://?client_id=decentralized_identifier%3Adid%3Awebvh%3AQmQTi2NWzSV6aLEF97u6otJYaKX1ppxWwWMjUHJ7S7vg46%3Aidentifier-reg.trust-infra.swiyu-int.admin.ch%3Aapi%3Av1%3Adid%3A3b69a21c-0ee7-4613-af45-440bfa9fcf60&request_uri=https%3A%2F%2Flogin.test.li%2Foid4vp%2Fapi%2Frequest-object%2F5107b8dc-0483-40b7-a4e6-542f495421f5";
+/// A deeplink with the shape and 336-character length of a real one, with a neutral host.
+pub const DEEPLINK: &str = "swiyu-verify-sandbox://?client_id=decentralized_identifier%3Adid%3Awebvh%3AQmQTi2NWzSV6aLEF97u6otJYaKX1ppxWwWMjUHJ7S7vg46%3Aidentifier-reg.trust-infra.swiyu-int.admin.ch%3Aapi%3Av1%3Adid%3A3b69a21c-0ee7-4613-af45-440bfa9fcf60&request_uri=https%3A%2F%2Flogin.example%2Foid4vp%2Fapi%2Frequest-object%2F5107b8dc-0483-40b7-a4e6-542f495421f5";
 
 /// The verification id the stand-in hands out by default.
 pub const ID: &str = "5107b8dc-0483-40b7-a4e6-542f495421f5";
@@ -49,13 +49,13 @@ pub const FAMILY: &str = "Müller-Lüdenscheidt";
 /// The presented birth date.
 pub const BIRTH: &str = "1990-04-01";
 
-/// A query file like the one that works against the test verifier.
+/// A query file shaped like the shipped example.
 pub const QUERY: &str = r#"{
   "accepted_issuer_dids": ["did:webvh:example"],
   "dcql_query": {"credentials": [{"id": "login", "format": "dc+sd-jwt",
     "meta": {"vct_values": ["urn:vct:ch.admin.bcs.betaid"]},
     "claims": [{"path": ["given_name"]}]}]},
-  "verification_purpose": {"scope": "li.test.login.v1", "purpose_name": {"default": "Server login"}}
+  "verification_purpose": {"scope": "example.login.v1", "purpose_name": {"default": "Server login"}}
 }"#;
 
 /// One HTTP answer of the stand-in.
@@ -80,7 +80,7 @@ impl Reply {
         Reply::json(
             200,
             &format!(
-                r#"{{"id":"{ID}","request_nonce":"n","state":"PENDING","verification_deeplink":"{DEEPLINK}","verification_url":"https://login.test.li/oid4vp/api/request-object/{ID}"}}"#
+                r#"{{"id":"{ID}","request_nonce":"n","state":"PENDING","verification_deeplink":"{DEEPLINK}","verification_url":"https://login.example/oid4vp/api/request-object/{ID}"}}"#
             ),
         )
     }

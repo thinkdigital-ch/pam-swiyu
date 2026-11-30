@@ -20,7 +20,7 @@ The module reads `/etc/security/pam_swiyu.conf` (TOML). The shipped file documen
 
 | Key | Required | Default | Meaning |
 |---|---|---|---|
-| `verifier_url` | yes | | Management base of the swiyu verifier, `https://` only, for example `https://login.auth.test.li/management` |
+| `verifier_url` | yes | | Management base of the swiyu verifier, `https://` only, for example `https://verifier.example/management` |
 | `access_token` | no | none | Bearer token sent on every call |
 | `trust_anchor` | yes | | PEM file with the CA that must sign the verifier's TLS certificate. Only this CA is trusted, not the system store |
 | `query_file` | yes | | JSON sent unchanged as the start request body (see below) |
@@ -36,7 +36,7 @@ The module reads `/etc/security/pam_swiyu.conf` (TOML). The shipped file documen
 
 **File ownership.** All three files must be owned by root. The config file must have no group or other access (`0600` or stricter), because it holds the token. The trust anchor and the query file must not be writable by group or other. The module checks this on every login and denies otherwise. Environment variables never configure the module, and proxy variables such as `HTTPS_PROXY` are ignored.
 
-**Query file.** It holds `accepted_issuer_dids`, `dcql_query`, `verification_purpose` and `response_mode`, exactly as the verifier's `POST /api/verifications` expects them. Set `response_mode` to `direct_post.jwt`: the swiyu wallet rejects a request with an unencrypted response (`direct_post`) as invalid. The verifier only accepts a query that matches a purpose registered on it exactly. Otherwise it answers `no valid vqPS for dcql_query`, and the module denies with `HTTP 400`. A working example for the test verifier is installed as `/usr/share/doc/libpam-swiyu/examples/query.example.json`.
+**Query file.** It holds `accepted_issuer_dids`, `dcql_query`, `verification_purpose` and `response_mode`, exactly as the verifier's `POST /api/verifications` expects them. Set `response_mode` to `direct_post.jwt`: the swiyu wallet rejects a request with an unencrypted response (`direct_post`) as invalid. The verifier only accepts a query that matches a purpose registered on it exactly. Otherwise it answers `no valid vqPS for dcql_query`, and the module denies with `HTTP 400`. A template is installed as `/usr/share/doc/libpam-swiyu/examples/query.example.json`. Its `verification_purpose` scope must match a purpose registered on your own verifier.
 
 ## Account binding
 
