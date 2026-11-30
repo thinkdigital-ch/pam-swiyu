@@ -16,6 +16,7 @@ use core::ffi::{c_char, c_int, c_void};
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+use support::{PamConv, module_path, pam_authenticate, pam_end, pam_start_confdir};
 
 const PAM_SUCCESS: c_int = 0;
 const PAM_AUTH_ERR: c_int = 7;
@@ -23,13 +24,6 @@ const PAM_CONV_ERR: c_int = 19;
 const PAM_IGNORE: c_int = 25;
 const PAM_ESTABLISH_CRED: c_int = 0x2;
 const PAM_UPDATE_AUTHTOK: c_int = 0x2000;
-
-/// `struct pam_conv`.
-#[repr(C)]
-struct PamConv {
-    conv: extern "C" fn(c_int, *mut *const c_void, *mut *mut c_void, *mut c_void) -> c_int,
-    appdata_ptr: *mut c_void,
-}
 
 /// A conversation function that refuses every prompt.
 extern "C" fn refuse_conversation(
@@ -43,38 +37,11 @@ extern "C" fn refuse_conversation(
 
 #[link(name = "pam")]
 unsafe extern "C" {
-    fn pam_start_confdir(
-        service: *const c_char,
-        user: *const c_char,
-        conv: *const PamConv,
-        confdir: *const c_char,
-        pamh: *mut *mut c_void,
-    ) -> c_int;
-    fn pam_authenticate(pamh: *mut c_void, flags: c_int) -> c_int;
     fn pam_setcred(pamh: *mut c_void, flags: c_int) -> c_int;
     fn pam_acct_mgmt(pamh: *mut c_void, flags: c_int) -> c_int;
     fn pam_open_session(pamh: *mut c_void, flags: c_int) -> c_int;
     fn pam_close_session(pamh: *mut c_void, flags: c_int) -> c_int;
     fn pam_chauthtok(pamh: *mut c_void, flags: c_int) -> c_int;
-    fn pam_end(pamh: *mut c_void, status: c_int) -> c_int;
-}
-
-/// The cdylib that `cargo build` puts in `target/<profile>/libpam_swiyu.so`, found by walking up
-/// from this test binary. Older cargo puts tests in `target/<profile>/deps/`, newer cargo deeper
-/// under `target/<profile>/build/`.
-fn module_path() -> PathBuf {
-    let exe = std::env::current_exe().expect("test binary path");
-    // `cargo test` builds only the rlib, never the cdylib, so the module must be built first:
-    // `make test` runs `cargo build` before `cargo test`.
-    exe.ancestors()
-        .map(|dir| dir.join("libpam_swiyu.so"))
-        .find(|module| module.is_file())
-        .unwrap_or_else(|| {
-            panic!(
-                "module not built near {} (run `cargo build` first, or use `make test`)",
-                exe.display()
-            )
-        })
 }
 
 /// A fresh, unique temporary directory holding a PAM service file that uses the module, with
