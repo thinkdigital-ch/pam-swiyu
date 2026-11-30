@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Build, test, lint, package
+    runs-on: ubuntu-latest
+    # Ubuntu 26.04 is the only supported target; its own Rust packages (1.93) are the MSRV.
+    container: ubuntu:26.04
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install toolchain (Ubuntu Rust packages, no rustup)
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git rustc cargo rustfmt rust-clippy build-essential libpam0g-dev lintian
+          rustc --version
+          cargo --version
+
+      - uses: actions/checkout@v4
+
+      - name: Install pinned cargo-deb
+        run: |
+          make tools
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Format check
+        run: make fmt-check
+
+      - name: Lint
+        run: make lint CARGO_FLAGS=--locked
+
+      - name: Test
+        run: make test CARGO_FLAGS=--locked
+
+      - name: Build
+        run: make build CARGO_FLAGS=--locked
+
+      - name: Package
+        run: make deb CARGO_FLAGS=--locked
+
+      - name: Upload .deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: libpam-swiyu-deb
+          path: target/debian/*.deb
+          if-no-files-found: error
+
+  install:
+    name: Install smoke test (Ubuntu 26.04)
+    needs: check
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: libpam-swiyu-deb
+          path: dist
+
+      - name: Install, remove and purge the package
+        run: |
+          shopt -s nullglob
+          debs=(dist/*.deb)
+          if [ "${#debs[@]}" -ne 1 ]; then
+            echo "expected exactly one .deb in dist/, found ${#debs[@]}" >&2
+            exit 1
+          fi
+          bash packaging/tests/install-smoke.sh "${debs[0]}"
+        shell: bash
