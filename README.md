@@ -57,6 +57,7 @@ Cargo commands take `CARGO_FLAGS`, which is empty by default. CI runs `make <tar
 | `Makefile` | The documented commands above |
 | `clippy.toml` | Clippy settings: tests may `unwrap`, `expect` and `panic`; production code may not |
 | `LICENSE` | Apache License 2.0 |
+| `.gitignore` | Keeps build outputs (`target/`, `*.deb`) and local scratch files (`tmp/`) out of git |
 
 ## Versioning
 
