@@ -3,12 +3,19 @@
 //! It will authenticate users with swiyu verifiable credentials: the Swiss e-ID, or other
 //! credentials issued through swiyu, including ones an organisation issues itself.
 //!
-//! This release is a fail-closed placeholder: every PAM entry point denies every request.
-//! Neither the module nor its package ever edits `/etc/pam.d/`; turning the module on is a
-//! deliberate, manual step by the administrator.
+//! Authentication starts a verification at a swiyu verifier, shows its link as a QR code and
+//! polls for the result. Until account binding exists, every PAM entry point still denies every
+//! request, including a verified one. Neither the module nor its package ever edits
+//! `/etc/pam.d/`; turning the module on is a deliberate, manual step by the administrator.
 
 /// The PAM service-module ABI: the `pam_sm_*` entry points that `libpam` calls.
 pub mod pam;
+
+/// The configuration file and the trust anchor and query files it names.
+pub mod config;
+
+/// Logging through `pam_syslog`, and the reasons a login is denied.
+pub mod log;
 
 /// The module version, `MAJOR.MINOR.PATCH`, taken from `version` in `Cargo.toml`, the only
 /// place it is written.

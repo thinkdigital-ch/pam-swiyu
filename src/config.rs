@@ -1,0 +1,587 @@
+//! The module configuration: `/etc/security/pam_swiyu.conf` (TOML) and the two files it names.
+//!
+//! Every file is opened first and then checked through the open handle (owner, mode, type), so
+//! a file cannot be swapped between the check and the read. Keys and limits are documented in
+//! `specs/002-swiyu-verifier-integration/data-model.md` and in the shipped config file.
+
+use crate::log::Denial;
+use serde::Deserialize;
+use std::fs::File;
+use std::io::Read;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Default configuration file.
+pub const DEFAULT_PATH: &str = "/etc/security/pam_swiyu.conf";
+
+/// Largest accepted size of each file: config, trust anchor, query.
+pub const MAX_FILE: u64 = 64 * 1024;
+
+/// QR error correction level (`qr_ecc`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Ecc {
+    /// About 7 % recoverable. Default: keeps a 336-character link within 80 columns.
+    #[default]
+    Low,
+    /// About 15 % recoverable.
+    Medium,
+    /// About 25 % recoverable.
+    Quartile,
+    /// About 30 % recoverable.
+    High,
+}
+
+/// How large the QR code is drawn (`qr_scale`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scale {
+    /// Two modules per character cell, using half blocks.
+    #[default]
+    Compact,
+    /// One module per two character cells, using full blocks.
+    Large,
+}
+
+/// How the QR code is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QrSettings {
+    /// Error correction level.
+    pub ecc: Ecc,
+    /// Light border around the code, in modules (0 to 4).
+    pub quiet_zone: u8,
+    /// Drawing size.
+    pub scale: Scale,
+}
+
+/// A secret value whose `Debug` output never shows it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+    /// The secret itself, for the one place that sends it.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl core::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("***")
+    }
+}
+
+/// A loaded and validated configuration.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Verifier management base, `https://…`, without a trailing slash.
+    pub verifier_url: String,
+    /// Bearer token for the verifier, if configured.
+    pub access_token: Option<Secret>,
+    /// PEM content of the trust anchor file: the CA that must sign the verifier's certificate.
+    pub trust_anchor: Vec<u8>,
+    /// Content of the query file: the JSON body sent to start a verification.
+    pub query: Vec<u8>,
+    /// Overall time limit, from the start of the verification.
+    pub timeout: Duration,
+    /// Pause between two polls.
+    pub poll_interval: Duration,
+    /// Log every poll at debug level.
+    pub debug: bool,
+    /// QR drawing settings.
+    pub qr: QrSettings,
+}
+
+/// Loads the configuration at `path`. Every file must be owned by `owner` (root, uid 0, in
+/// production). The config file must have no group or other permissions; the trust anchor
+/// and query file must not be writable by group or other.
+pub fn load(path: &Path, owner: u32) -> Result<Config, Denial> {
+    let text = read_checked(path, owner, 0o077)?;
+    let text = String::from_utf8(text).map_err(|_| invalid(path, "not UTF-8"))?;
+    let raw: Raw = toml::from_str(&text).map_err(|e| {
+        // Only the line: the parser's message can quote the offending value, such as a token.
+        let line = e.span().map_or(0, |s| {
+            text.as_bytes()[..s.start.min(text.len())]
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count()
+                + 1
+        });
+        invalid(path, &format!("line {line}: invalid or unknown setting"))
+    })?;
+    raw.validate(path, owner)
+}
+
+/// The file as written, before validation.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Raw {
+    verifier_url: String,
+    access_token: Option<String>,
+    trust_anchor: PathBuf,
+    query_file: PathBuf,
+    #[serde(default = "default_timeout")]
+    timeout: u64,
+    #[serde(default = "default_poll_interval")]
+    poll_interval: u64,
+    #[serde(default)]
+    debug: bool,
+    #[serde(default)]
+    qr_ecc: Ecc,
+    #[serde(default = "default_quiet_zone")]
+    qr_quiet_zone: u8,
+    #[serde(default)]
+    qr_scale: Scale,
+}
+
+fn default_timeout() -> u64 {
+    120
+}
+
+fn default_poll_interval() -> u64 {
+    2
+}
+
+fn default_quiet_zone() -> u8 {
+    2
+}
+
+impl Raw {
+    fn validate(self, path: &Path, owner: u32) -> Result<Config, Denial> {
+        let verifier_url = check_url(&self.verifier_url).ok_or_else(|| {
+            invalid(
+                path,
+                "verifier_url must be https://host[/path], without query or fragment",
+            )
+        })?;
+        let access_token = match self.access_token {
+            None => None,
+            Some(t) if !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic()) => Some(Secret(t)),
+            Some(_) => {
+                return Err(invalid(
+                    path,
+                    "access_token must be visible ASCII, not empty",
+                ));
+            }
+        };
+        if !(10..=600).contains(&self.timeout) {
+            return Err(invalid(path, "timeout must be 10 to 600 seconds"));
+        }
+        if !(1..=30).contains(&self.poll_interval) || self.poll_interval >= self.timeout {
+            return Err(invalid(
+                path,
+                "poll_interval must be 1 to 30 seconds and less than timeout",
+            ));
+        }
+        if self.qr_quiet_zone > 4 {
+            return Err(invalid(path, "qr_quiet_zone must be 0 to 4"));
+        }
+        let trust_anchor = read_absolute(path, "trust_anchor", &self.trust_anchor, owner)?;
+        let has_cert = ureq::tls::parse_pem(&trust_anchor)
+            .any(|item| matches!(item, Ok(ureq::tls::PemItem::Certificate(_))));
+        if !has_cert {
+            return Err(invalid(&self.trust_anchor, "no PEM certificate found"));
+        }
+        let query = read_absolute(path, "query_file", &self.query_file, owner)?;
+        let json: Result<serde_json::Value, _> = serde_json::from_slice(&query);
+        if !json.is_ok_and(|v| {
+            v.get("dcql_query")
+                .is_some_and(serde_json::Value::is_object)
+        }) {
+            return Err(invalid(
+                &self.query_file,
+                "must be a JSON object with an object-valued dcql_query",
+            ));
+        }
+        Ok(Config {
+            verifier_url,
+            access_token,
+            trust_anchor,
+            query,
+            timeout: Duration::from_secs(self.timeout),
+            poll_interval: Duration::from_secs(self.poll_interval),
+            debug: self.debug,
+            qr: QrSettings {
+                ecc: self.qr_ecc,
+                quiet_zone: self.qr_quiet_zone,
+                scale: self.qr_scale,
+            },
+        })
+    }
+}
+
+/// `https://host[/path]` without query, fragment, whitespace or control characters, and
+/// without a trailing slash. `None` if `url` is not of that form.
+fn check_url(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let host = rest.split('/').next().unwrap_or_default();
+    let clean = url.len() <= 2048
+        && !host.is_empty()
+        && url.bytes().all(|b| b.is_ascii_graphic())
+        && !url.contains(['?', '#']);
+    clean.then(|| url.trim_end_matches('/').to_string())
+}
+
+/// Reads the file a config key names: it must be absolute, owned by `owner`, and not
+/// writable by group or other.
+fn read_absolute(config: &Path, key: &str, file: &Path, owner: u32) -> Result<Vec<u8>, Denial> {
+    if !file.is_absolute() {
+        return Err(invalid(config, &format!("{key} must be an absolute path")));
+    }
+    read_checked(file, owner, 0o022)
+}
+
+/// Opens `path`, checks the open file (regular file, owned by `owner`, no `forbidden` mode
+/// bits, at most [`MAX_FILE`] bytes) and returns its content.
+fn read_checked(path: &Path, owner: u32, forbidden: u32) -> Result<Vec<u8>, Denial> {
+    let file = File::open(path).map_err(|_| invalid(path, "cannot be opened"))?;
+    let meta = file
+        .metadata()
+        .map_err(|_| invalid(path, "cannot be inspected"))?;
+    if !meta.is_file() {
+        return Err(invalid(path, "is not a regular file"));
+    }
+    if meta.uid() != owner {
+        return Err(invalid(path, &format!("must be owned by uid {owner}")));
+    }
+    if meta.mode() & forbidden != 0 {
+        return Err(invalid(
+            path,
+            &format!(
+                "mode {:o} is too open (mask {forbidden:03o})",
+                meta.mode() & 0o777
+            ),
+        ));
+    }
+    let mut content = Vec::new();
+    file.take(MAX_FILE + 1)
+        .read_to_end(&mut content)
+        .map_err(|_| invalid(path, "cannot be read"))?;
+    if content.len() as u64 > MAX_FILE {
+        return Err(invalid(path, "is larger than 64 KiB"));
+    }
+    Ok(content)
+}
+
+fn invalid(file: &Path, reason: &str) -> Denial {
+    Denial::Config {
+        file: file.display().to_string(),
+        reason: reason.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const QUERY: &str = r#"{"dcql_query":{"credentials":[]},"accepted_issuer_dids":["did:x"]}"#;
+    const PEM: &str = include_str!("../tests/fixtures/test-only/ca.pem");
+
+    /// A temp dir with a valid trust anchor and query file, all mode 0600.
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new() -> Self {
+            static N: AtomicUsize = AtomicUsize::new(0);
+            let p = std::env::temp_dir().join(format!(
+                "pam_swiyu_cfg_{}_{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&p);
+            fs::create_dir_all(&p).unwrap();
+            let d = Dir(p);
+            d.file("ca.pem", PEM, 0o600);
+            d.file("query.json", QUERY, 0o600);
+            d
+        }
+        fn path(&self, name: &str) -> PathBuf {
+            self.0.join(name)
+        }
+        fn file(&self, name: &str, content: &str, mode: u32) -> PathBuf {
+            let p = self.path(name);
+            fs::write(&p, content).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(mode)).unwrap();
+            p
+        }
+        /// Writes pam_swiyu.conf with the required keys plus `extra` lines.
+        fn config(&self, extra: &str) -> PathBuf {
+            let text = format!(
+                "verifier_url = \"https://verifier.example/management/\"\n\
+                 trust_anchor = \"{}\"\nquery_file = \"{}\"\n{extra}\n",
+                self.path("ca.pem").display(),
+                self.path("query.json").display()
+            );
+            self.file("pam_swiyu.conf", &text, 0o600)
+        }
+        fn uid(&self) -> u32 {
+            fs::metadata(&self.0).unwrap().uid()
+        }
+        fn load(&self, extra: &str) -> Result<Config, Denial> {
+            load(&self.config(extra), self.uid())
+        }
+        fn reason(&self, extra: &str) -> String {
+            match self.load(extra) {
+                Err(Denial::Config { reason, .. }) => reason,
+                other => panic!("expected a config denial for {extra:?}, got {other:?}"),
+            }
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn defaults_are_applied() {
+        let d = Dir::new();
+        let c = d.load("").unwrap();
+        assert_eq!(c.verifier_url, "https://verifier.example/management");
+        assert_eq!(c.access_token, None);
+        assert_eq!(c.timeout, Duration::from_secs(120));
+        assert_eq!(c.poll_interval, Duration::from_secs(2));
+        assert!(!c.debug);
+        assert_eq!(
+            c.qr,
+            QrSettings {
+                ecc: Ecc::Low,
+                quiet_zone: 2,
+                scale: Scale::Compact
+            }
+        );
+        assert_eq!(c.query, QUERY.as_bytes());
+        assert_eq!(c.trust_anchor, PEM.as_bytes());
+    }
+
+    #[test]
+    fn all_keys_are_read() {
+        let d = Dir::new();
+        let c = d
+            .load(
+                "access_token = \"tok-123\"\ntimeout = 30\npoll_interval = 5\ndebug = true\n\
+                 qr_ecc = \"high\"\nqr_quiet_zone = 4\nqr_scale = \"large\"",
+            )
+            .unwrap();
+        assert_eq!(c.access_token.as_ref().map(Secret::expose), Some("tok-123"));
+        assert_eq!(c.timeout, Duration::from_secs(30));
+        assert_eq!(c.poll_interval, Duration::from_secs(5));
+        assert!(c.debug);
+        assert_eq!(
+            c.qr,
+            QrSettings {
+                ecc: Ecc::High,
+                quiet_zone: 4,
+                scale: Scale::Large
+            }
+        );
+    }
+
+    #[test]
+    fn values_out_of_range_are_rejected() {
+        let d = Dir::new();
+        for bad in [
+            "timeout = 9",
+            "timeout = 601",
+            "poll_interval = 0",
+            "poll_interval = 31",
+            "timeout = 10\npoll_interval = 10",
+            "qr_quiet_zone = 5",
+            "qr_ecc = \"ultra\"",
+            "qr_scale = \"huge\"",
+            "timeout = \"long\"",
+            "debug = 1",
+        ] {
+            d.reason(bad);
+        }
+    }
+
+    #[test]
+    fn unknown_key_is_rejected() {
+        let d = Dir::new();
+        let r = d.reason("colour = \"blue\"");
+        assert!(r.contains("line 4"), "{r}");
+    }
+
+    #[test]
+    fn invalid_toml_reports_only_a_line() {
+        let d = Dir::new();
+        let reason = d.reason("access_token = \"s3cr3t-T0KEN");
+        assert!(reason.contains("line 4"), "{reason}");
+        assert!(!reason.contains("s3cr3t"), "{reason}");
+    }
+
+    #[test]
+    fn wrong_type_never_echoes_the_value() {
+        let d = Dir::new();
+        let reason = d.reason("access_token = 424242");
+        assert!(!reason.contains("424242"), "{reason}");
+    }
+
+    #[test]
+    fn verifier_url_must_be_plain_https() {
+        let d = Dir::new();
+        for url in [
+            "http://verifier.example/management",
+            "https://",
+            "https:///x",
+            "https://verifier.example/m?x=1",
+            "https://verifier.example/m#frag",
+            "https://verifier.example/m x",
+            "ftp://verifier.example",
+        ] {
+            let p = d.file(
+                "pam_swiyu.conf",
+                &format!(
+                    "verifier_url = \"{url}\"\ntrust_anchor = \"{}\"\nquery_file = \"{}\"\n",
+                    d.path("ca.pem").display(),
+                    d.path("query.json").display()
+                ),
+                0o600,
+            );
+            assert!(
+                matches!(load(&p, d.uid()), Err(Denial::Config { .. })),
+                "{url} accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn required_keys_must_be_present() {
+        let d = Dir::new();
+        let p = d.file(
+            "pam_swiyu.conf",
+            "verifier_url = \"https://v.example\"\n",
+            0o600,
+        );
+        assert!(matches!(load(&p, d.uid()), Err(Denial::Config { .. })));
+    }
+
+    #[test]
+    fn token_must_be_visible_ascii() {
+        let d = Dir::new();
+        d.reason("access_token = \"\"");
+        d.reason("access_token = \"a b\"");
+        d.reason("access_token = \"a\\nb\"");
+    }
+
+    #[test]
+    fn token_is_never_shown_by_debug() {
+        let d = Dir::new();
+        let c = d.load("access_token = \"s3cr3t-T0KEN\"").unwrap();
+        assert!(!format!("{c:?}").contains("s3cr3t"));
+    }
+
+    #[test]
+    fn missing_config_file_is_rejected() {
+        let d = Dir::new();
+        assert!(matches!(
+            load(&d.path("absent.conf"), d.uid()),
+            Err(Denial::Config { .. })
+        ));
+    }
+
+    #[test]
+    fn config_file_with_group_or_other_access_is_rejected() {
+        let d = Dir::new();
+        let p = d.config("");
+        for mode in [0o640, 0o604, 0o620, 0o660] {
+            fs::set_permissions(&p, fs::Permissions::from_mode(mode)).unwrap();
+            assert!(
+                matches!(load(&p, d.uid()), Err(Denial::Config { .. })),
+                "mode {mode:o} accepted"
+            );
+        }
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o400)).unwrap();
+        assert!(load(&p, d.uid()).is_ok());
+    }
+
+    #[test]
+    fn wrong_owner_is_rejected_for_every_file() {
+        let d = Dir::new();
+        let p = d.config("");
+        let other = d.uid().wrapping_add(1);
+        match load(&p, other) {
+            Err(Denial::Config { file, .. }) => assert_eq!(file, p.display().to_string()),
+            r => panic!("{r:?}"),
+        }
+    }
+
+    #[test]
+    fn writable_trust_anchor_or_query_is_rejected() {
+        for (name, mode) in [("ca.pem", 0o620), ("ca.pem", 0o602), ("query.json", 0o660)] {
+            let d = Dir::new();
+            let p = d.config("");
+            fs::set_permissions(d.path(name), fs::Permissions::from_mode(mode)).unwrap();
+            match load(&p, d.uid()) {
+                Err(Denial::Config { file, .. }) => assert!(file.ends_with(name), "{file}"),
+                r => panic!("{name} {mode:o}: {r:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn readable_trust_anchor_and_query_are_fine() {
+        let d = Dir::new();
+        let p = d.config("");
+        fs::set_permissions(d.path("ca.pem"), fs::Permissions::from_mode(0o644)).unwrap();
+        fs::set_permissions(d.path("query.json"), fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(load(&p, d.uid()).is_ok());
+    }
+
+    #[test]
+    fn relative_paths_are_rejected() {
+        let d = Dir::new();
+        let p = d.file(
+            "pam_swiyu.conf",
+            "verifier_url = \"https://v.example\"\ntrust_anchor = \"ca.pem\"\nquery_file = \"q.json\"\n",
+            0o600,
+        );
+        assert!(matches!(load(&p, d.uid()), Err(Denial::Config { .. })));
+    }
+
+    #[test]
+    fn trust_anchor_without_certificate_is_rejected() {
+        let d = Dir::new();
+        d.file("ca.pem", "not a certificate\n", 0o600);
+        assert!(d.reason("").contains("certificate"));
+    }
+
+    #[test]
+    fn bad_query_files_are_rejected() {
+        let big = format!(
+            "{{\"dcql_query\":{{}},\"pad\":\"{}\"}}",
+            "x".repeat(MAX_FILE as usize)
+        );
+        for bad in [
+            "",
+            "not json",
+            "[1,2]",
+            "{}",
+            r#"{"dcql_query":"x"}"#,
+            r#"{"dcql_query":[]}"#,
+            big.as_str(),
+        ] {
+            let d = Dir::new();
+            d.file("query.json", bad, 0o600);
+            match d.load("") {
+                Err(Denial::Config { file, .. }) => assert!(file.ends_with("query.json")),
+                r => panic!("{:.40}: {r:?}", bad),
+            }
+        }
+    }
+
+    #[test]
+    fn directory_instead_of_file_is_rejected() {
+        let d = Dir::new();
+        let sub = d.path("sub");
+        fs::create_dir(&sub).unwrap();
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(load(&sub, d.uid()), Err(Denial::Config { .. })));
+    }
+}
