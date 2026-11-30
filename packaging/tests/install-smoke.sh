@@ -89,6 +89,22 @@ pass "installed $(dpkg-query -W -f='${Package} ${Version}' "$PKG")"
 [[ -f $MODULE ]] || fail "module missing: $MODULE"
 [[ $(owner_mode "$MODULE") == "root:root 644" ]] || fail "module is $(owner_mode "$MODULE"), want root:root 644"
 pass "module at $MODULE (root:root 644)"
+# Feature 005: the shipped module must carry DF_1_NODELETE (build.rs), so libpam never unmaps it.
+python3 - "$MODULE" <<'PY' || fail "module is not marked NODELETE"
+import struct, sys
+data = open(sys.argv[1], "rb").read()
+phoff, = struct.unpack_from("<Q", data, 0x20)
+phentsize, phnum = struct.unpack_from("<HH", data, 0x36)
+for i in range(phnum):
+    p_type, _, p_offset, _, _, p_filesz = struct.unpack_from("<IIQQQQ", data, phoff + i * phentsize)
+    if p_type == 2:  # PT_DYNAMIC
+        for off in range(p_offset, p_offset + p_filesz, 16):
+            tag, val = struct.unpack_from("<qQ", data, off)
+            if tag == 0x6FFFFFFB and val & 0x8:  # DT_FLAGS_1 has DF_1_NODELETE
+                sys.exit(0)
+sys.exit(1)
+PY
+pass "module is marked NODELETE"
 [[ -f $CONF ]] || fail "config missing: $CONF"
 [[ $(owner_mode "$CONF") == "root:root 600" ]] || fail "config is $(owner_mode "$CONF"), want root:root 600"
 pass "config at $CONF (root:root 600)"

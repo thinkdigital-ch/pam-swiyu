@@ -14,6 +14,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use core::ffi::{c_char, c_int, c_void};
 use native_tls::{Identity, TlsAcceptor};
 use std::fs;
 use std::io::{Read, Write};
@@ -24,6 +25,68 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+
+/// `struct pam_conv`: the conversation function libpam calls, and its data pointer.
+#[repr(C)]
+pub struct PamConv {
+    /// The conversation function.
+    pub conv: extern "C" fn(c_int, *mut *const c_void, *mut *mut c_void, *mut c_void) -> c_int,
+    /// Passed back to `conv` unchanged.
+    pub appdata_ptr: *mut c_void,
+}
+
+#[link(name = "pam")]
+unsafe extern "C" {
+    /// Starts a PAM transaction whose service files are read from `confdir`.
+    pub fn pam_start_confdir(
+        service: *const c_char,
+        user: *const c_char,
+        conv: *const PamConv,
+        confdir: *const c_char,
+        pamh: *mut *mut c_void,
+    ) -> c_int;
+    /// Runs the service's auth stack.
+    pub fn pam_authenticate(pamh: *mut c_void, flags: c_int) -> c_int;
+    /// Ends the transaction; libpam unloads the modules it loaded.
+    pub fn pam_end(pamh: *mut c_void, status: c_int) -> c_int;
+}
+
+/// `PAM_AUTH_ERR`: authentication denied.
+pub const PAM_AUTH_ERR: c_int = 7;
+/// `PAM_CONV_ERR`: the conversation failed.
+pub const PAM_CONV_ERR: c_int = 19;
+
+/// A conversation function that refuses every prompt.
+pub extern "C" fn refuse_conversation(
+    _num_msg: c_int,
+    _msg: *mut *const c_void,
+    _resp: *mut *mut c_void,
+    _appdata: *mut c_void,
+) -> c_int {
+    PAM_CONV_ERR
+}
+
+/// The cdylib that `cargo build` puts in `target/<profile>/libpam_swiyu.so`, found by walking up
+/// from this test binary. Older cargo puts tests in `target/<profile>/deps/`, newer cargo deeper
+/// under `target/<profile>/build/`.
+#[allow(
+    clippy::panic,
+    reason = "test support: a missing module aborts the test"
+)]
+pub fn module_path() -> PathBuf {
+    let exe = std::env::current_exe().expect("test binary path");
+    // `cargo test` builds only the rlib, never the cdylib, so the module must be built first:
+    // `make test` runs `cargo build` before `cargo test`.
+    exe.ancestors()
+        .map(|dir| dir.join("libpam_swiyu.so"))
+        .find(|module| module.is_file())
+        .unwrap_or_else(|| {
+            panic!(
+                "module not built near {} (run `cargo build` first, or use `make test`)",
+                exe.display()
+            )
+        })
+}
 
 /// The fixtures directory.
 pub fn fixtures() -> PathBuf {

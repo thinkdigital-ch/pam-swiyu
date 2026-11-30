@@ -28,6 +28,8 @@ make deb     # builds target/debian/libpam-swiyu_<version>_amd64.deb and runs li
 | `/usr/share/doc/libpam-swiyu/examples/query.example.json` | root:root | 0644 | no |
 | `/usr/share/lintian/overrides/libpam-swiyu` | root:root | 0644 | no |
 
+**Upgrades and long-running programs.** The module is never unloaded from a process once it is loaded (feature 005: unloading it while a thread was exiting could crash the host). `sshd`, `login`, `sudo`, `su` and `cron` start a fresh process for each login and pick up a new version at once. A program that keeps PAM loaded and authenticates many times, such as a screen locker, keeps running the old version until it is restarted. `needrestart` lists such programs after an upgrade.
+
 The package has one maintainer script, `postinst`, which only creates the binding key file (below). Installing, upgrading or removing the package **never touches `/etc/pam.d/`**. It depends on `libc6`, `libpam0g` and `libssl3t64` (detected from the module's shared libraries) and on `libpam-runtime`.
 
 ## The configuration file
@@ -51,7 +53,7 @@ On `configure`, `postinst` creates `/etc/security/swiyu-keys.toml` with one rand
 
 ```bash
 docker run --rm -v "$PWD:/src:ro" -w /src ubuntu:26.04 \
-  bash packaging/tests/install-smoke.sh target/debian/libpam-swiyu_0.3.0_amd64.deb
+  bash packaging/tests/install-smoke.sh target/debian/libpam-swiyu_0.3.1_amd64.deb
 ```
 
 CI runs the same script in a fresh `ubuntu:26.04` container for every pull request.
