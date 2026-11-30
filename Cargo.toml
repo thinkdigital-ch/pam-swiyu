@@ -1,0 +1,36 @@
+[package]
+name = "pam_swiyu"
+# The project version. This is the ONLY place it is written: the .deb version,
+# the .deb file name and pam_swiyu_version() are all derived from it.
+version = "0.1.0"
+edition = "2024"
+# Minimum supported Rust version: the default `rustc` package of Ubuntu 26.04 LTS (1.93.1).
+rust-version = "1.93"
+license = "Apache-2.0"
+description = "PAM module for authentication with swiyu verifiable credentials (such as the e-ID)"
+repository = "https://github.com/thinkdigital-ch/pam-swiyu"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# No dependencies: the standard library is enough (constitution: prefer the standard library).
+
+[profile.dev]
+# MUST stay "unwind", never "abort": every pam_sm_* entry point catches panics with
+# catch_unwind and turns them into a PAM failure code. "abort" would kill the host
+# process (sshd, login, sudo).
+panic = "unwind"
+
+[profile.release]
+# MUST stay "unwind", never "abort" (see [profile.dev]).
+panic = "unwind"
+
+[lints.rust]
+missing_docs = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

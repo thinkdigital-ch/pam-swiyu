@@ -3,3 +3,5 @@ tmp/
 .specify/
 specs/
 TODO/
+/target/
+*.deb
