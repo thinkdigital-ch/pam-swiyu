@@ -53,6 +53,8 @@ pub struct QrSettings {
     pub quiet_zone: u8,
     /// Drawing size.
     pub scale: Scale,
+    /// Wrap the code in ANSI color codes (white on black).
+    pub colors: bool,
 }
 
 /// A secret value whose `Debug` output never shows it.
@@ -133,6 +135,8 @@ struct Raw {
     qr_quiet_zone: u8,
     #[serde(default)]
     qr_scale: Scale,
+    #[serde(default = "default_colors")]
+    qr_colors: bool,
 }
 
 fn default_timeout() -> u64 {
@@ -145,6 +149,10 @@ fn default_poll_interval() -> u64 {
 
 fn default_quiet_zone() -> u8 {
     2
+}
+
+fn default_colors() -> bool {
+    true
 }
 
 impl Raw {
@@ -204,6 +212,7 @@ impl Raw {
                 ecc: self.qr_ecc,
                 quiet_zone: self.qr_quiet_zone,
                 scale: self.qr_scale,
+                colors: self.qr_colors,
             },
         })
     }
@@ -364,7 +373,8 @@ mod tests {
             QrSettings {
                 ecc: Ecc::Low,
                 quiet_zone: 2,
-                scale: Scale::Compact
+                scale: Scale::Compact,
+                colors: true,
             }
         );
         assert_eq!(c.query, QUERY.as_bytes());
@@ -377,7 +387,7 @@ mod tests {
         let c = d
             .load(
                 "access_token = \"tok-123\"\ntimeout = 30\npoll_interval = 5\ndebug = true\n\
-                 qr_ecc = \"high\"\nqr_quiet_zone = 4\nqr_scale = \"large\"",
+                 qr_ecc = \"high\"\nqr_quiet_zone = 4\nqr_scale = \"large\"\nqr_colors = false",
             )
             .unwrap();
         assert_eq!(c.access_token.as_ref().map(Secret::expose), Some("tok-123"));
@@ -389,7 +399,8 @@ mod tests {
             QrSettings {
                 ecc: Ecc::High,
                 quiet_zone: 4,
-                scale: Scale::Large
+                scale: Scale::Large,
+                colors: false,
             }
         );
     }
@@ -408,6 +419,7 @@ mod tests {
             "qr_scale = \"huge\"",
             "timeout = \"long\"",
             "debug = 1",
+            "qr_colors = \"no\"",
         ] {
             d.reason(bad);
         }

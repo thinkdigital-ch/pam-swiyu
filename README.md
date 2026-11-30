@@ -12,7 +12,7 @@ Installing the package **never edits `/etc/pam.d/`**. Turning the module on in a
 
 The module sends the QR code and one prompt together: *Scan the QR code with your swiyu wallet, then press Enter:*. Both arrive together, because `sshd` holds back info messages until the next prompt. After Enter, the module asks the verifier for the result every `poll_interval` seconds until it gets a final answer or `timeout` passes. The timeout counts from the start of the verification. Ctrl+C at the prompt ends the login with a denial. A PAM module cannot interrupt a prompt, so the wait for Enter itself has no limit; Enter after `timeout` denies at once, and `sshd` ends idle logins after `LoginGraceTime`. With the `PAM_SILENT` flag the module cannot show the code, so it denies at once.
 
-**SSH clients.** The code is drawn with Unicode block characters, white on black. OpenSSH on Linux and macOS shows it correctly on any terminal theme. PuTTY drops the color codes (their leftover text appears on its own line above and below the code) and shows the blocks in its own text color, which works on its default dark background. Windows' own OpenSSH (`ssh.exe`, also in Git for Windows) escapes every non-ASCII character in login prompts, so the code cannot be shown there; Windows users can use PuTTY or `ssh` in WSL.
+**SSH clients.** The code is drawn with Unicode block characters, white on black. OpenSSH on Linux and macOS shows it correctly on any terminal theme. PuTTY drops the color codes (their leftover text appears on its own line above and below the code; `qr_colors = false` removes it) and shows the blocks in its own text color, which works on its default dark background. Windows' own OpenSSH (`ssh.exe`, also in Git for Windows) escapes every non-ASCII character in login prompts, so the code cannot be shown there; Windows users can use PuTTY or `ssh` in WSL.
 
 ## Configuration
 
@@ -30,6 +30,7 @@ The module reads `/etc/security/pam_swiyu.conf` (TOML). The shipped file documen
 | `qr_ecc` | no | `low` | `low`, `medium`, `quartile` or `high` |
 | `qr_quiet_zone` | no | `2` | Border in modules, 0 to 4 |
 | `qr_scale` | no | `compact` | `compact` or `large` |
+| `qr_colors` | no | `true` | Draw the code white on black with ANSI color codes; `false` leaves them out (right on dark themes only) |
 
 **File ownership.** All three files must be owned by root. The config file must have no group or other access (`0600` or stricter), because it holds the token. The trust anchor and the query file must not be writable by group or other. The module checks this on every login and denies otherwise. Environment variables never configure the module, and proxy variables such as `HTTPS_PROXY` are ignored.
 
@@ -67,7 +68,7 @@ sudo apt-get install -y rustc cargo rustfmt rust-clippy build-essential libpam0g
 make tools      # installs the pinned cargo-deb, needed only for `make deb`
 ```
 
-- **Rust**: the minimum supported version is 1.93, the `rustc` that Ubuntu 26.04 ships. Ubuntu's own packages are the reference toolchain; rustup works too. An older toolchain stops the build with `pam_swiyu@0.2.1 requires rustc 1.93`.
+- **Rust**: the minimum supported version is 1.93, the `rustc` that Ubuntu 26.04 ships. Ubuntu's own packages are the reference toolchain; rustup works too. An older toolchain stops the build with `pam_swiyu@0.2.2 requires rustc 1.93`.
 - **`libpam0g-dev`**: the module logs through `pam_syslog` and talks to the login program through the PAM conversation, so it links against the system PAM library.
 - **`pkg-config`** and **`libssl-dev`**: HTTPS to the verifier uses the system OpenSSL, so Ubuntu's security updates cover it. The package depends on `libssl3t64`.
 - **`cargo-deb`** and **`lintian`**: needed only to build and check the `.deb`. `make tools` installs the `cargo-deb` version pinned in the `Makefile` (`CARGO_DEB_VERSION`); add `~/.cargo/bin` to your `PATH`.

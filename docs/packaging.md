@@ -45,7 +45,7 @@ The file must stay `root:root` with mode `0600`, because later releases may stor
 
 ```bash
 docker run --rm -v "$PWD:/src:ro" -w /src ubuntu:26.04 \
-  bash packaging/tests/install-smoke.sh target/debian/libpam-swiyu_0.2.1_amd64.deb
+  bash packaging/tests/install-smoke.sh target/debian/libpam-swiyu_0.2.2_amd64.deb
 ```
 
 CI runs the same script in a fresh `ubuntu:26.04` container for every pull request.

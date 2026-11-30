@@ -5,7 +5,8 @@
 //! after it resets the colors, so the code is right on any terminal theme. A client that drops
 //! the escape character, such as PuTTY, shows the blocks in its own text color: on the usual
 //! dark background the code is still right, and the leftover color text stays on its own lines
-//! instead of shifting the rows.
+//! instead of shifting the rows. With `qr_colors = false` the color lines are left out: the
+//! code is then right on dark themes only.
 
 use crate::config::{Ecc, QrSettings, Scale};
 use crate::log::Denial;
@@ -19,7 +20,7 @@ pub const COLORS_OFF: &str = "\x1b[0m";
 /// Draws `text` as a QR code with the given settings.
 ///
 /// Returns the lines joined with `\n` (no trailing newline): [`COLORS_ON`], the rows of the
-/// code, [`COLORS_OFF`]. A text too long for a QR code at the chosen error correction level is
+/// code, [`COLORS_OFF`]; only the rows when `s.colors` is false. A text too long for a QR code at the chosen error correction level is
 /// [`Denial::Malformed`].
 pub fn render(text: &str, s: &QrSettings) -> Result<String, Denial> {
     let ecc = match s.ecc {
@@ -36,7 +37,10 @@ pub fn render(text: &str, s: &QrSettings) -> Result<String, Denial> {
     // get_module answers false (dark = false) outside the code, which draws the quiet zone.
     let light = |x: i32, y: i32| !code.get_module(x, y);
 
-    let mut lines = vec![COLORS_ON.to_string()];
+    let mut lines = Vec::new();
+    if s.colors {
+        lines.push(COLORS_ON.to_string());
+    }
     match s.scale {
         Scale::Compact => {
             for y in (first..end).step_by(2) {
@@ -62,7 +66,9 @@ pub fn render(text: &str, s: &QrSettings) -> Result<String, Denial> {
             }
         }
     }
-    lines.push(COLORS_OFF.to_string());
+    if s.colors {
+        lines.push(COLORS_OFF.to_string());
+    }
     Ok(lines.join("\n"))
 }
 
@@ -78,6 +84,7 @@ mod tests {
             ecc,
             quiet_zone,
             scale,
+            colors: true,
         }
     }
 
@@ -227,6 +234,22 @@ mod tests {
                 Scale::Large => rows[2][4],
             };
             assert_eq!(corner, ' ', "finder pattern corner is dark");
+        }
+    }
+
+    #[test]
+    fn without_the_colors_setting_only_the_rows_are_drawn() {
+        for scale in [Scale::Compact, Scale::Large] {
+            let on = settings(Ecc::Low, 2, scale);
+            let off = QrSettings {
+                colors: false,
+                ..on
+            };
+            let with = render(DEEPLINK, &on).unwrap();
+            let without = render(DEEPLINK, &off).unwrap();
+            assert!(!without.contains('\x1b'), "{without:?}");
+            let rows: Vec<&str> = with.split('\n').collect();
+            assert_eq!(without, rows[1..rows.len() - 1].join("\n"));
         }
     }
 

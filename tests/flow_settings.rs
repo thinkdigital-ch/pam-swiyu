@@ -114,6 +114,15 @@ fn qr_settings_change_the_drawn_code() {
 }
 
 #[test]
+fn qr_colors_false_sends_no_escape_codes() {
+    let on = outcome("/management", "");
+    let off = outcome("/management", "qr_colors = false");
+    assert!(on.qr.starts_with("\x1b[97;40m\n"));
+    assert!(!off.qr.contains('\x1b'), "{:?}", off.qr);
+    assert_eq!(off.qr.lines().count() + 2, on.qr.lines().count());
+}
+
+#[test]
 fn debug_logs_every_poll() {
     let on = outcome("/management", "debug = true");
     let debug_lines = |o: &Outcome| o.logs.iter().filter(|(l, _)| *l == Level::Debug).count();
