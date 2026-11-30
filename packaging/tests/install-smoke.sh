@@ -17,6 +17,7 @@ PACKAGE_FILES=(
   "$CONF"
   /usr/share/doc/libpam-swiyu/copyright
   /usr/share/doc/libpam-swiyu/changelog.gz
+  /usr/share/doc/libpam-swiyu/examples/query.example.json
   /usr/share/lintian/overrides/libpam-swiyu
 )
 
@@ -68,6 +69,10 @@ python3 -c 'import sys, tomllib; tomllib.load(open(sys.argv[1], "rb"))' "$CONF" 
 pass "config is valid TOML"
 dpkg-query -W -f='${Conffiles}\n' "$PKG" | grep -q " $CONF " || fail "config is not a registered conffile"
 pass "config is a registered conffile"
+EXAMPLE=/usr/share/doc/libpam-swiyu/examples/query.example.json
+[[ $(owner_mode "$EXAMPLE") == "root:root 644" ]] || fail "example query is $(owner_mode "$EXAMPLE"), want root:root 644"
+python3 -c 'import sys, json; json.load(open(sys.argv[1]))' "$EXAMPLE" || fail "example query is not valid JSON"
+pass "example query at $EXAMPLE (root:root 644, valid JSON)"
 
 # 5. PAM stack untouched by install.
 check_pam_d_unchanged "after install"

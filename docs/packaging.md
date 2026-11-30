@@ -23,9 +23,10 @@ make deb     # builds target/debian/libpam-swiyu_<version>_amd64.deb and runs li
 | `/etc/security/pam_swiyu.conf` | root:root | 0600 | yes |
 | `/usr/share/doc/libpam-swiyu/copyright` | root:root | 0644 | no |
 | `/usr/share/doc/libpam-swiyu/changelog.gz` | root:root | 0644 | no |
+| `/usr/share/doc/libpam-swiyu/examples/query.example.json` | root:root | 0644 | no |
 | `/usr/share/lintian/overrides/libpam-swiyu` | root:root | 0644 | no |
 
-The package has **no maintainer scripts** (`preinst`, `postinst`, `prerm`, `postrm`), so installing, upgrading or removing it **never touches `/etc/pam.d/`**. It depends on `libc6` and `libpam-runtime`.
+The package has **no maintainer scripts** (`preinst`, `postinst`, `prerm`, `postrm`), so installing, upgrading or removing it **never touches `/etc/pam.d/`**. It depends on `libc6`, `libpam0g`, `libssl3` (detected from the module's shared libraries) and `libpam-runtime`.
 
 ## The configuration file
 
