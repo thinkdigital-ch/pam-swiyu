@@ -55,3 +55,8 @@ deb:
 	    -e "s/@DATE@/$$(date -R)/g" packaging/debian/changelog.in | gzip -9n > target/debian-changelog.gz
 	$(CARGO) deb $(CARGO_FLAGS)
 	lintian --fail-on error $(DEB)
+	@deb_version=$$(dpkg-deb -f $(DEB) Version); \
+	if [ "$$deb_version" != "$(VERSION)" ]; then \
+	  echo "package version $$deb_version != Cargo.toml version $(VERSION)" >&2; exit 1; \
+	fi; \
+	echo "package version $$deb_version matches Cargo.toml"
