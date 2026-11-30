@@ -141,7 +141,10 @@ fn thread_exit_after_unload_does_not_crash() {
     let d = dir.clone();
     let thread = std::thread::spawn(move || {
         // SAFETY: the key is live; a non-null value makes glibc call `hold` when this thread exits.
-        assert_eq!(unsafe { pthread_setspecific(key, 1 as *const c_void) }, 0);
+        assert_eq!(
+            unsafe { pthread_setspecific(key, core::ptr::dangling::<c_void>()) },
+            0
+        );
         login("swiyu", &d)
     });
     let start = Instant::now();
