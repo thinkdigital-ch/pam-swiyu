@@ -35,10 +35,10 @@ The module reads `/etc/security/pam_swiyu.conf` (TOML). The shipped file documen
 
 ## Logging
 
-Each login writes to the system authentication log through `pam_syslog` (facility `LOG_AUTHPRIV`), tagged with the service and the module, for example `sshd(pam_swiyu)`. On Ubuntu 26.04, read it with:
+Each login writes to the system authentication log through `pam_syslog` (facility `LOG_AUTHPRIV`), tagged with the service and the module, for example `sshd(pam_swiyu)`. The journal names the process, not the service: with OpenSSH 10 that is `sshd-session`, so `journalctl -t sshd` finds nothing. On Ubuntu 26.04, read it with:
 
 ```bash
-journalctl -t sshd -g pam_swiyu          # or: grep pam_swiyu /var/log/auth.log (with rsyslog)
+journalctl -g pam_swiyu               # or: grep pam_swiyu /var/log/auth.log (with rsyslog)
 ```
 
 | Level | When |
@@ -65,7 +65,7 @@ sudo apt-get install -y rustc cargo rustfmt rust-clippy build-essential libpam0g
 make tools      # installs the pinned cargo-deb, needed only for `make deb`
 ```
 
-- **Rust**: the minimum supported version is 1.93, the `rustc` that Ubuntu 26.04 ships. Ubuntu's own packages are the reference toolchain; rustup works too. An older toolchain stops the build with `pam_swiyu@0.1.0 requires rustc 1.93`.
+- **Rust**: the minimum supported version is 1.93, the `rustc` that Ubuntu 26.04 ships. Ubuntu's own packages are the reference toolchain; rustup works too. An older toolchain stops the build with `pam_swiyu@0.2.0 requires rustc 1.93`.
 - **`libpam0g-dev`**: the module logs through `pam_syslog` and talks to the login program through the PAM conversation, so it links against the system PAM library.
 - **`pkg-config`** and **`libssl-dev`**: HTTPS to the verifier uses the system OpenSSL, so Ubuntu's security updates cover it. The package depends on `libssl3t64`.
 - **`cargo-deb`** and **`lintian`**: needed only to build and check the `.deb`. `make tools` installs the `cargo-deb` version pinned in the `Makefile` (`CARGO_DEB_VERSION`); add `~/.cargo/bin` to your `PATH`.
