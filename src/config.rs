@@ -608,6 +608,14 @@ mod tests {
     }
 
     #[test]
+    fn shipped_example_query_asks_for_an_encrypted_response() {
+        // The swiyu sandbox wallet rejects a request with plain `direct_post` as invalid.
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../config/query.example.json")).expect("json");
+        assert_eq!(v["response_mode"], "direct_post.jwt");
+    }
+
+    #[test]
     fn directory_instead_of_file_is_rejected() {
         let d = Dir::new();
         let sub = d.path("sub");

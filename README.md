@@ -31,7 +31,7 @@ The module reads `/etc/security/pam_swiyu.conf` (TOML). The shipped file documen
 
 **File ownership.** All three files must be owned by root. The config file must have no group or other access (`0600` or stricter), because it holds the token. The trust anchor and the query file must not be writable by group or other. The module checks this on every login and denies otherwise. Environment variables never configure the module, and proxy variables such as `HTTPS_PROXY` are ignored.
 
-**Query file.** It holds `accepted_issuer_dids`, `dcql_query` and `verification_purpose`, exactly as the verifier's `POST /api/verifications` expects them. The verifier only accepts a query that matches a purpose registered on it exactly. Otherwise it answers `no valid vqPS for dcql_query`, and the module denies with `HTTP 400`. A working example for the test verifier is installed as `/usr/share/doc/libpam-swiyu/examples/query.example.json`.
+**Query file.** It holds `accepted_issuer_dids`, `dcql_query`, `verification_purpose` and `response_mode`, exactly as the verifier's `POST /api/verifications` expects them. Set `response_mode` to `direct_post.jwt`: the swiyu wallet rejects a request with an unencrypted response (`direct_post`) as invalid. The verifier only accepts a query that matches a purpose registered on it exactly. Otherwise it answers `no valid vqPS for dcql_query`, and the module denies with `HTTP 400`. A working example for the test verifier is installed as `/usr/share/doc/libpam-swiyu/examples/query.example.json`.
 
 ## Logging
 

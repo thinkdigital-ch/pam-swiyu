@@ -1,4 +1,5 @@
 {
+  "response_mode": "direct_post.jwt",
   "accepted_issuer_dids": [
     "did:webvh:QmdPxnNc9MzGYZ6qcHuvi8YpDVYWW7mmefnCTPcKapNEL5:identifier-reg.trust-infra.swiyu-int.admin.ch:api:v1:did:5f8a3c95-1772-4ebf-ada0-c88bafb258e1"
   ],
