@@ -599,7 +599,11 @@ mod tests {
     #[test]
     fn shipped_example_query_is_valid() {
         let d = Dir::new();
-        d.file("query.json", include_str!("../config/query.example.json"), 0o600);
+        d.file(
+            "query.json",
+            include_str!("../config/query.example.json"),
+            0o600,
+        );
         assert!(d.load("").is_ok());
     }
 
