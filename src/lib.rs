@@ -17,6 +17,15 @@ pub mod config;
 /// Logging through `pam_syslog`, and the reasons a login is denied.
 pub mod log;
 
+/// One authentication attempt: start, QR prompt, poll, and the resulting denial.
+pub mod auth;
+
+/// Drawing a verification link as a QR code for a text terminal.
+pub mod qr;
+
+/// The HTTPS client for the swiyu verifier management API.
+pub mod verifier;
+
 /// The module version, `MAJOR.MINOR.PATCH`, taken from `version` in `Cargo.toml`, the only
 /// place it is written.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

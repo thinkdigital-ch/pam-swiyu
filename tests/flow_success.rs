@@ -1,0 +1,72 @@
+//! User Story 1: the full flow through `auth::run` against the stand-in verifier: start, QR
+//! prompt, poll, verified, and still denied (FR-001, FR-007, FR-009, FR-012).
+
+mod support;
+
+use pam_swiyu::auth::{self, PROMPT};
+use pam_swiyu::log::{Denial, Level};
+use support::{Reply, Setup, StandIn};
+
+#[test]
+fn pending_pending_success_is_verified_but_unbound() {
+    let standin = StandIn::start(
+        Reply::started(),
+        vec![
+            Reply::state("PENDING"),
+            Reply::state("PENDING"),
+            Reply::state("SUCCESS"),
+        ],
+    );
+    let setup = Setup::new(&standin.verifier_url(), "poll_interval = 1");
+
+    let mut prompts = Vec::new();
+    let mut logs = Vec::new();
+    let denial = auth::run(
+        &setup.config(),
+        setup.owner(),
+        |qr: &str, text: &str| {
+            prompts.push((qr.to_string(), text.to_string(), standin.polls()));
+            true
+        },
+        |level: Level, msg: &str| logs.push((level, msg.to_string())),
+    );
+
+    assert_eq!(
+        denial,
+        Denial::VerifiedButUnbound {
+            id: support::ID.to_string()
+        }
+    );
+
+    // FR-001: exactly one start request, to {verifier_url}/api/verifications.
+    let requests = standin.requests();
+    let posts: Vec<_> = requests.iter().filter(|r| r.method == "POST").collect();
+    assert_eq!(posts.len(), 1, "{requests:?}");
+    assert_eq!(posts[0].path, "/management/api/verifications");
+
+    // FR-007, FR-009: one prompt call with the drawn QR and the prompt text, before any poll.
+    assert_eq!(prompts.len(), 1);
+    let (qr, text, polls_before) = &prompts[0];
+    assert!(
+        qr.contains("\x1b[30;107m"),
+        "QR is not drawn with ANSI colors"
+    );
+    assert_eq!(text, PROMPT);
+    assert_eq!(*polls_before, 0, "polled before the prompt returned");
+
+    // Pending, pending, success: three polls, each to the verification's path.
+    assert_eq!(standin.polls(), 3);
+    for get in requests.iter().filter(|r| r.method == "GET") {
+        assert_eq!(
+            get.path,
+            format!("/management/api/verifications/{}", support::ID)
+        );
+    }
+
+    // The start is logged at info level.
+    assert!(
+        logs.iter()
+            .any(|(l, m)| *l == Level::Info && m.contains("started") && m.contains(support::ID)),
+        "{logs:?}"
+    );
+}
