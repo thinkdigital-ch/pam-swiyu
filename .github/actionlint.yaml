@@ -1,4 +1,0 @@
-# The self-hosted runners inside the network, which reach harbor.test.li. Every CI job runs there.
-self-hosted-runner:
-  labels:
-    - k8s-runners

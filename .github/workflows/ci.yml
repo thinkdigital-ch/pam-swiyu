@@ -1,7 +1,5 @@
-# CI gate (FR-021, FR-022). Every job runs on the self-hosted k8s-runners, inside the network, each with its own
-# Docker sidecar. The build runs in an Ubuntu 26.04 container with Ubuntu's own Rust packages (1.93, the MSRV),
-# pulled through Harbor's Docker Hub proxy cache. The runner's proxy settings are passed into every container.
-# A job-level `container:` is not used: it would start without the runner's private CA and proxy.
+# CI gate. Every job runs on GitHub-hosted runners. The build runs in an Ubuntu 26.04 container with Ubuntu's own
+# Rust packages (1.93, the MSRV), started with `docker run` and driven with `docker exec`.
 name: CI
 
 on:
@@ -18,20 +16,20 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  UBUNTU_IMAGE: harbor.test.li/dockerhub/library/ubuntu:26.04
-  ACTIONLINT_IMAGE: harbor.test.li/dockerhub/rhysd/actionlint:1.7.7
+  UBUNTU_IMAGE: ubuntu:26.04
+  ACTIONLINT_IMAGE: rhysd/actionlint:1.7.7
 
 jobs:
   workflow-lint:
     name: Lint workflows
-    runs-on: k8s-runners
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: docker run --rm -v "$PWD":/repo -w /repo "$ACTIONLINT_IMAGE" -color
 
   check:
     name: Build, test, lint, package
-    runs-on: k8s-runners
+    runs-on: ubuntu-latest
     env:
       BUILD: pam-swiyu-build-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
@@ -39,8 +37,7 @@ jobs:
 
       - name: Start Ubuntu 26.04 build container
         run: |
-          docker run -d --name "$BUILD" -e http_proxy -e https_proxy -e no_proxy \
-            -e DEBIAN_FRONTEND=noninteractive -v "$PWD":/w -w /w "$UBUNTU_IMAGE" sleep infinity
+          docker run -d --name "$BUILD" -e DEBIAN_FRONTEND=noninteractive -v "$PWD":/w -w /w "$UBUNTU_IMAGE" sleep infinity
 
       - name: Install toolchain (Ubuntu Rust packages, no rustup) and pinned cargo-deb
         run: |
@@ -81,7 +78,7 @@ jobs:
   install:
     name: Install smoke test (Ubuntu 26.04)
     needs: check
-    runs-on: k8s-runners
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -99,5 +96,5 @@ jobs:
             echo "expected exactly one .deb in dist/, found ${#debs[@]}" >&2
             exit 1
           fi
-          docker run --rm -e http_proxy -e https_proxy -e no_proxy -v "$PWD":/src:ro -w /src "$UBUNTU_IMAGE" \
+          docker run --rm -v "$PWD":/src:ro -w /src "$UBUNTU_IMAGE" \
             bash packaging/tests/install-smoke.sh "${debs[0]}"

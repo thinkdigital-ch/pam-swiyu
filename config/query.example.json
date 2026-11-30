@@ -21,7 +21,7 @@
     ]
   },
   "verification_purpose": {
-    "scope": "li.test.login.v1",
+    "scope": "example.login.v1",
     "purpose_name": {
       "default": "Server login"
     },
