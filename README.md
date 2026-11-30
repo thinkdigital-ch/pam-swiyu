@@ -10,7 +10,7 @@ Installing the package **never edits `/etc/pam.d/`**. Turning the module on in a
 
 ## How a login looks
 
-The module sends the QR code and one prompt together: *Scan the QR code with your swiyu wallet, then press Enter:*. Both arrive together, because `sshd` holds back info messages until the next prompt. After Enter, the module asks the verifier for the result every `poll_interval` seconds until it gets a final answer or `timeout` passes. The timeout counts from the start of the verification. Ctrl+C at the prompt ends the login with a denial. With the `PAM_SILENT` flag the module cannot show the code, so it denies at once.
+The module sends the QR code and one prompt together: *Scan the QR code with your swiyu wallet, then press Enter:*. Both arrive together, because `sshd` holds back info messages until the next prompt. After Enter, the module asks the verifier for the result every `poll_interval` seconds until it gets a final answer or `timeout` passes. The timeout counts from the start of the verification. Ctrl+C at the prompt ends the login with a denial. A PAM module cannot interrupt a prompt, so the wait for Enter itself has no limit; Enter after `timeout` denies at once, and `sshd` ends idle logins after `LoginGraceTime`. With the `PAM_SILENT` flag the module cannot show the code, so it denies at once.
 
 ## Configuration
 
@@ -67,7 +67,7 @@ make tools      # installs the pinned cargo-deb, needed only for `make deb`
 
 - **Rust**: the minimum supported version is 1.93, the `rustc` that Ubuntu 26.04 ships. Ubuntu's own packages are the reference toolchain; rustup works too. An older toolchain stops the build with `pam_swiyu@0.1.0 requires rustc 1.93`.
 - **`libpam0g-dev`**: the module logs through `pam_syslog` and talks to the login program through the PAM conversation, so it links against the system PAM library.
-- **`pkg-config`** and **`libssl-dev`**: HTTPS to the verifier uses the system OpenSSL, so Ubuntu's security updates cover it. The package depends on `libssl3`.
+- **`pkg-config`** and **`libssl-dev`**: HTTPS to the verifier uses the system OpenSSL, so Ubuntu's security updates cover it. The package depends on `libssl3t64`.
 - **`cargo-deb`** and **`lintian`**: needed only to build and check the `.deb`. `make tools` installs the `cargo-deb` version pinned in the `Makefile` (`CARGO_DEB_VERSION`); add `~/.cargo/bin` to your `PATH`.
 
 ## Commands

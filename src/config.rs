@@ -185,13 +185,11 @@ impl Raw {
         }
         let query = read_absolute(path, "query_file", &self.query_file, owner)?;
         let json: Result<serde_json::Value, _> = serde_json::from_slice(&query);
-        if !json.is_ok_and(|v| {
-            v.get("dcql_query")
-                .is_some_and(serde_json::Value::is_object)
-        }) {
+        if !json.is_ok_and(|v| is_query(&v)) {
             return Err(invalid(
                 &self.query_file,
-                "must be a JSON object with an object-valued dcql_query",
+                "must be a JSON object with an object dcql_query, a non-empty \
+                 accepted_issuer_dids list of strings and an object verification_purpose",
             ));
         }
         Ok(Config {
@@ -211,7 +209,21 @@ impl Raw {
     }
 }
 
-/// `https://host[/path]` without query, fragment, whitespace or control characters, and
+/// FR-005: the verifier request must name what to ask for, whose credentials to accept, and
+/// the purpose shown to the user.
+fn is_query(v: &serde_json::Value) -> bool {
+    let issuers = v
+        .get("accepted_issuer_dids")
+        .and_then(serde_json::Value::as_array);
+    v.get("dcql_query")
+        .is_some_and(serde_json::Value::is_object)
+        && v.get("verification_purpose")
+            .is_some_and(serde_json::Value::is_object)
+        && issuers
+            .is_some_and(|list| !list.is_empty() && list.iter().all(serde_json::Value::is_string))
+}
+
+/// `https://host[/path]` without user info, query, fragment, whitespace or control characters, and
 /// without a trailing slash. `None` if `url` is not of that form.
 fn check_url(url: &str) -> Option<String> {
     let rest = url.strip_prefix("https://")?;
@@ -219,7 +231,7 @@ fn check_url(url: &str) -> Option<String> {
     let clean = url.len() <= 2048
         && !host.is_empty()
         && url.bytes().all(|b| b.is_ascii_graphic())
-        && !url.contains(['?', '#']);
+        && !url.contains(['?', '#', '@']);
     clean.then(|| url.trim_end_matches('/').to_string())
 }
 
@@ -278,7 +290,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    const QUERY: &str = r#"{"dcql_query":{"credentials":[]},"accepted_issuer_dids":["did:x"]}"#;
+    const QUERY: &str = r#"{"dcql_query":{"credentials":[]},"accepted_issuer_dids":["did:x"],"verification_purpose":{"scope":"s"}}"#;
     const PEM: &str = include_str!("../tests/fixtures/test-only/ca.pem");
 
     /// A temp dir with a valid trust anchor and query file, all mode 0600.
@@ -433,6 +445,8 @@ mod tests {
             "https://verifier.example/m?x=1",
             "https://verifier.example/m#frag",
             "https://verifier.example/m x",
+            "https://user:secret@verifier.example/m",
+            "https://verifier.example@evil.example/m",
             "ftp://verifier.example",
         ] {
             let p = d.file(
@@ -565,6 +579,12 @@ mod tests {
             "{}",
             r#"{"dcql_query":"x"}"#,
             r#"{"dcql_query":[]}"#,
+            // FR-005: accepted issuers and the purpose are required.
+            r#"{"dcql_query":{},"verification_purpose":{}}"#,
+            r#"{"dcql_query":{},"accepted_issuer_dids":[],"verification_purpose":{}}"#,
+            r#"{"dcql_query":{},"accepted_issuer_dids":[1],"verification_purpose":{}}"#,
+            r#"{"dcql_query":{},"accepted_issuer_dids":["did:x"]}"#,
+            r#"{"dcql_query":{},"accepted_issuer_dids":["did:x"],"verification_purpose":"x"}"#,
             big.as_str(),
         ] {
             let d = Dir::new();

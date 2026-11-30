@@ -70,9 +70,15 @@ pass "config is valid TOML"
 dpkg-query -W -f='${Conffiles}\n' "$PKG" | grep -q " $CONF " || fail "config is not a registered conffile"
 pass "config is a registered conffile"
 EXAMPLE=/usr/share/doc/libpam-swiyu/examples/query.example.json
-[[ $(owner_mode "$EXAMPLE") == "root:root 644" ]] || fail "example query is $(owner_mode "$EXAMPLE"), want root:root 644"
-python3 -c 'import sys, json; json.load(open(sys.argv[1]))' "$EXAMPLE" || fail "example query is not valid JSON"
-pass "example query at $EXAMPLE (root:root 644, valid JSON)"
+dpkg-deb -c "$DEB" | grep -q " \.$EXAMPLE\$" || fail "package lacks $EXAMPLE"
+if [[ -e $EXAMPLE ]]; then
+  [[ $(owner_mode "$EXAMPLE") == "root:root 644" ]] || fail "example query is $(owner_mode "$EXAMPLE"), want root:root 644"
+  python3 -c 'import sys, json; json.load(open(sys.argv[1]))' "$EXAMPLE" || fail "example query is not valid JSON"
+  pass "example query at $EXAMPLE (root:root 644, valid JSON)"
+else
+  # Minimized images (such as the ubuntu Docker image) exclude /usr/share/doc with dpkg path-exclude.
+  pass "example query in the package; not installed here (dpkg excludes /usr/share/doc)"
+fi
 
 # 5. PAM stack untouched by install.
 check_pam_d_unchanged "after install"

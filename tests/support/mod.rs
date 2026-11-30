@@ -2,7 +2,14 @@
 //! writes a configuration pointing at it. Uses the TEST-ONLY certificates in
 //! `tests/fixtures/test-only/`.
 
-#![allow(dead_code, reason = "each test binary uses a different part of this module")]
+#![allow(
+    dead_code,
+    reason = "each test binary uses a different part of this module"
+)]
+#![allow(
+    clippy::expect_used,
+    reason = "test support: a failed setup step aborts the test"
+)]
 
 use native_tls::{Identity, TlsAcceptor};
 use std::fs;
@@ -130,7 +137,10 @@ impl StandIn {
         let identity = Identity::from_pkcs12(&der, "test-only").expect("p12 identity");
         let acceptor = Arc::new(TlsAcceptor::new(identity).expect("tls acceptor"));
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let origin = format!("https://127.0.0.1:{}", listener.local_addr().expect("addr").port());
+        let origin = format!(
+            "https://127.0.0.1:{}",
+            listener.local_addr().expect("addr").port()
+        );
         let requests = Arc::new(Mutex::new(Vec::new()));
         let script = Arc::new(Mutex::new(Script {
             start,
@@ -170,7 +180,11 @@ impl StandIn {
     }
 }
 
-fn serve(tls: &mut native_tls::TlsStream<TcpStream>, script: &Mutex<Script>, recorded: &Mutex<Vec<Recorded>>) {
+fn serve(
+    tls: &mut native_tls::TlsStream<TcpStream>,
+    script: &Mutex<Script>,
+    recorded: &Mutex<Vec<Recorded>>,
+) {
     let Some(req) = read_request(tls) else { return };
     let (reply, delay) = {
         let mut s = script.lock().expect("lock");
@@ -179,7 +193,10 @@ fn serve(tls: &mut native_tls::TlsStream<TcpStream>, script: &Mutex<Script>, rec
         } else if req.method == "GET" && req.path.contains("/api/verifications/") {
             let i = s.next_poll.min(s.polls.len().saturating_sub(1));
             s.next_poll += 1;
-            s.polls.get(i).cloned().unwrap_or_else(|| Reply::json(404, "{}"))
+            s.polls
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| Reply::json(404, "{}"))
         } else {
             Reply::json(404, "{}")
         };
@@ -250,7 +267,10 @@ impl Setup {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("temp dir");
         let s = Setup { dir };
-        s.write("ca.pem", &fs::read_to_string(fixtures().join("ca.pem")).expect("ca"));
+        s.write(
+            "ca.pem",
+            &fs::read_to_string(fixtures().join("ca.pem")).expect("ca"),
+        );
         s.write("query.json", QUERY);
         s.write(
             "pam_swiyu.conf",

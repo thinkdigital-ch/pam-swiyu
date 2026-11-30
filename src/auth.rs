@@ -64,6 +64,13 @@ pub fn run(
         }
         let state = match client.poll(&id, deadline) {
             Ok(state) => state,
+            // A request cut short by the deadline is a timeout, not a connection failure.
+            Err(_) if Instant::now() >= deadline => {
+                return Denial::Timeout {
+                    id,
+                    elapsed_secs: started.elapsed().as_secs(),
+                };
+            }
             Err(d) => return d,
         };
         if cfg.debug {

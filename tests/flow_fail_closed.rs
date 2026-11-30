@@ -226,3 +226,24 @@ fn verified_success_still_denies() {
     let (_, d) = flow(Reply::started(), vec![Reply::state("SUCCESS")]);
     assert_eq!(d, Denial::VerifiedButUnbound { id: ID.into() });
 }
+
+#[test]
+fn deadline_during_a_slow_poll_is_a_timeout() {
+    // FR-013: the deadline passing while a request is in flight is a timeout (warning), not a
+    // connection failure (error).
+    let s = StandIn::with(
+        Cert::Trusted,
+        Reply::started(),
+        vec![Reply::state("PENDING")],
+        Duration::from_secs(4),
+    );
+    let setup = Setup::new(&s.verifier_url(), &with_token("timeout = 10"));
+    let begun = Instant::now();
+    let d = run(&setup);
+    assert!(
+        matches!(&d, Denial::Timeout { id, .. } if id == ID),
+        "{d:?}"
+    );
+    assert_eq!(d.level(), Level::Warning);
+    assert!(begun.elapsed() <= Duration::from_millis(11_500));
+}
