@@ -41,3 +41,17 @@ clean:
 ## tools: install the pinned cargo-deb (needed by `make deb`)
 tools:
 	$(CARGO) install cargo-deb --locked --version $(CARGO_DEB_VERSION)
+
+# Version from Cargo.toml (the single source), e.g. "0.1.0".
+VERSION = $(shell $(CARGO) pkgid | sed 's/.*[@#]//')
+MAINTAINER = $(shell sed -n 's/^maintainer = "\(.*\)"/\1/p' Cargo.toml)
+DEB = target/debian/libpam-swiyu_$(VERSION)_amd64.deb
+
+.PHONY: deb
+## deb: build the Debian package and check it with lintian
+deb:
+	mkdir -p target
+	sed -e 's/@VERSION@/$(VERSION)/g' -e 's/@MAINTAINER@/$(MAINTAINER)/g' \
+	    -e "s/@DATE@/$$(date -R)/g" packaging/debian/changelog.in | gzip -9n > target/debian-changelog.gz
+	$(CARGO) deb $(CARGO_FLAGS)
+	lintian --fail-on error $(DEB)
