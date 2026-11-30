@@ -53,6 +53,8 @@ deb:
 	mkdir -p target
 	sed -e 's/@VERSION@/$(VERSION)/g' -e 's/@MAINTAINER@/$(MAINTAINER)/g' \
 	    -e "s/@DATE@/$$(date -R)/g" packaging/debian/changelog.in | gzip -9n > target/debian-changelog.gz
+	sed -e 's/@VERSION@/$(VERSION)/g' -e "s/@DATE@/$$(date +%Y-%m-%d)/g" \
+	    packaging/man/swiyu-enroll.8 | gzip -9n > target/swiyu-enroll.8.gz
 	$(CARGO) deb $(CARGO_FLAGS)
 	lintian --fail-on error $(DEB)
 	@deb_version=$$(dpkg-deb -f $(DEB) Version); \

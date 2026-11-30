@@ -10,7 +10,7 @@ mod support;
 
 use pam_swiyu::auth;
 use pam_swiyu::log::Denial;
-use support::{ID, Reply, Setup, StandIn};
+use support::{BIRTH, FAMILY, GIVEN, ID, KEY_K1, Reply, Setup, StandIn, USER, value};
 
 #[test]
 fn proxy_variables_are_ignored() {
@@ -29,8 +29,19 @@ fn proxy_variables_are_ignored() {
         std::env::remove_var("NO_PROXY");
         std::env::remove_var("no_proxy");
     }
-    let s = StandIn::start(Reply::started(), vec![Reply::state("SUCCESS")]);
+    let s = StandIn::start(
+        Reply::started(),
+        vec![Reply::success_with(GIVEN, FAMILY, BIRTH)],
+    );
     let setup = Setup::new(&s.verifier_url(), "poll_interval = 1");
-    let d = auth::run(&setup.config(), setup.owner(), |_, _| true, |_, _| {});
-    assert_eq!(d, Denial::VerifiedButUnbound { id: ID.into() });
+    let gecos = format!(",,,,{}", value(USER, "k1", &KEY_K1, GIVEN, FAMILY, BIRTH));
+    let r = auth::run(
+        &setup.config(),
+        setup.owner(),
+        USER,
+        |_| Some(gecos.clone()),
+        |_, _| true,
+        |_, _| {},
+    );
+    assert_eq!(r.map(|g| g.id), Ok::<_, Denial>(ID.into()));
 }

@@ -14,7 +14,8 @@ pub enum Level {
     Error,
     /// `LOG_WARNING`: the verification was rejected or timed out.
     Warning,
-    /// `LOG_NOTICE`: a verified presentation that still did not grant access.
+    /// `LOG_NOTICE`: a granted login, or a verified presentation for an account without a
+    /// binding.
     Notice,
     /// `LOG_INFO`: a verification started.
     Info,
@@ -38,7 +39,8 @@ impl Level {
 ///
 /// Values inside are built by this module from checked input only: file paths from the
 /// root-owned configuration, fixed reason texts, and verification ids the verifier module
-/// validated. Never the access token, a response body or presentation data (FR-015).
+/// validated, and key ids the binding module validated. Never the access token, a response
+/// body, presentation data, a name, a birth date, a key or a hash (FR-015, SC-004).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Denial {
     /// A configuration, trust anchor or query file is missing or invalid.
@@ -78,8 +80,34 @@ pub enum Denial {
         /// Seconds since the verification started.
         elapsed_secs: u64,
     },
-    /// The presentation was verified, but no account binding exists yet (FR-012).
-    VerifiedButUnbound {
+    /// The PAM user is missing or cannot be used, so no verification was started.
+    NoUser(&'static str),
+    /// The verification succeeded, but its answer holds no usable claims.
+    Claims {
+        /// The verification id.
+        id: String,
+        /// What is wrong with the claims, as a fixed text without claim values.
+        reason: &'static str,
+    },
+    /// The presentation was verified, but the account has no binding value (FR-006).
+    Unbound {
+        /// The verification id.
+        id: String,
+    },
+    /// The account's stored binding value is malformed (FR-005).
+    BadBinding {
+        /// The verification id.
+        id: String,
+    },
+    /// The account's binding value names a key id the key file does not list (FR-007).
+    UnknownKey {
+        /// The verification id.
+        id: String,
+        /// The key id, already validated as `A-Z a-z 0-9 - _`.
+        kid: String,
+    },
+    /// The presented person does not match the account's binding value (FR-007).
+    Mismatch {
         /// The verification id.
         id: String,
     },
@@ -93,9 +121,15 @@ impl Denial {
             | Denial::Connect { .. }
             | Denial::Http { .. }
             | Denial::Malformed(_)
-            | Denial::NoConversation(_) => Level::Error,
-            Denial::Rejected { .. } | Denial::Timeout { .. } => Level::Warning,
-            Denial::VerifiedButUnbound { .. } => Level::Notice,
+            | Denial::NoConversation(_)
+            | Denial::NoUser(_)
+            | Denial::Claims { .. }
+            | Denial::BadBinding { .. }
+            | Denial::UnknownKey { .. } => Level::Error,
+            Denial::Rejected { .. } | Denial::Timeout { .. } | Denial::Mismatch { .. } => {
+                Level::Warning
+            }
+            Denial::Unbound { .. } => Level::Notice,
         }
     }
 
@@ -113,12 +147,32 @@ impl Denial {
             Denial::Timeout { id, elapsed_secs } => {
                 format!("verification {id} timed out after {elapsed_secs}s: access denied")
             }
-            Denial::VerifiedButUnbound { id } => {
-                format!("verification {id} succeeded, but access is denied: no account binding yet")
+            Denial::NoUser(why) => format!("no usable PAM user: {why}: access denied"),
+            Denial::Claims { id, reason } => {
+                format!(
+                    "verification {id} succeeded, but its claims are unusable: {reason}: access denied"
+                )
             }
+            Denial::Unbound { id } => {
+                format!("verification {id} succeeded, but access is denied: no account binding")
+            }
+            Denial::BadBinding { id } => format!(
+                "verification {id} succeeded, but the account binding is malformed: access denied"
+            ),
+            Denial::UnknownKey { id, kid } => format!(
+                "verification {id} succeeded, but binding key {kid} is not in the key file: access denied"
+            ),
+            Denial::Mismatch { id } => format!(
+                "verification {id}: the presented person does not match the account binding: access denied"
+            ),
         };
         sanitize(&text)
     }
+}
+
+/// The log line for a granted login, logged at [`Level::Notice`]: names only the verification.
+pub fn granted(id: &str) -> String {
+    sanitize(&format!("verification {id}: access granted"))
 }
 
 /// Longest log message, in bytes. Longer messages are cut.
@@ -183,7 +237,18 @@ mod tests {
                 id: "abc".into(),
                 elapsed_secs: 120,
             },
-            Denial::VerifiedButUnbound { id: "abc".into() },
+            Denial::Unbound { id: "abc".into() },
+            Denial::NoUser("PAM user is missing"),
+            Denial::Claims {
+                id: "abc".into(),
+                reason: "birth_date is not a valid date",
+            },
+            Denial::BadBinding { id: "abc".into() },
+            Denial::UnknownKey {
+                id: "abc".into(),
+                kid: "k9".into(),
+            },
+            Denial::Mismatch { id: "abc".into() },
         ]
     }
 
@@ -193,7 +258,10 @@ mod tests {
         use Level::*;
         assert_eq!(
             levels,
-            [Error, Error, Error, Error, Error, Warning, Warning, Notice]
+            [
+                Error, Error, Error, Error, Error, Warning, Warning, Notice, Error, Error, Error,
+                Error, Warning
+            ]
         );
     }
 
@@ -216,7 +284,42 @@ mod tests {
         assert!(msgs[4].contains("PAM_SILENT"));
         assert!(msgs[5].contains("abc") && msgs[5].contains("denied"));
         assert!(msgs[6].contains("abc") && msgs[6].contains("120"));
-        assert!(msgs[7].contains("abc") && msgs[7].contains("account binding"));
+        assert!(msgs[7].contains("abc") && msgs[7].contains("binding"));
+        assert!(msgs[8].contains("PAM user is missing"));
+        assert!(msgs[9].contains("abc") && msgs[9].contains("birth_date"));
+        assert!(msgs[10].contains("abc") && msgs[10].contains("malformed"));
+        assert!(msgs[11].contains("abc") && msgs[11].contains("k9"));
+        assert!(msgs[12].contains("abc") && msgs[12].contains("does not match"));
+        for m in &msgs[7..] {
+            assert!(m.contains("denied"), "{m}");
+        }
+    }
+
+    #[test]
+    fn granted_names_the_verification() {
+        assert_eq!(granted("abc"), "verification abc: access granted");
+        assert!(!granted("a\nb").contains('\n'));
+    }
+
+    #[test]
+    fn no_message_holds_personal_data_or_secrets() {
+        // SC-004: no variant has a field for a name, birth date, key or hash. The values below
+        // stand for what a login handles; none of them can reach a message.
+        const PERSONAL: [&str; 6] = [
+            "Zoë",
+            "Müller",
+            "1990-04-01",
+            "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+            "swiyu1.k1.",
+            "s3cr3t-T0KEN",
+        ];
+        let mut msgs: Vec<String> = all().iter().map(Denial::message).collect();
+        msgs.push(granted("abc"));
+        for m in msgs {
+            for p in PERSONAL {
+                assert!(!m.contains(p), "{m:?} holds {p:?}");
+            }
+        }
     }
 
     #[test]

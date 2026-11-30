@@ -1,0 +1,96 @@
+.TH SWIYU-ENROLL 8 "@DATE@" "libpam-swiyu @VERSION@" "System Administration"
+.SH NAME
+swiyu-enroll \- bind an account to its owner's swiyu credential
+.SH SYNOPSIS
+.B swiyu-enroll
+.RB [ \-\-config
+.IR path ]
+.RB [ \-\-write ]
+.RB [ \-\- ]
+.I username
+.SH DESCRIPTION
+.B swiyu-enroll
+creates the binding value that
+.BR pam_swiyu.so
+checks at login. It starts a verification at the swiyu verifier configured in
+.IR /etc/security/pam_swiyu.conf ,
+shows its link as a QR code, and waits for Enter. The account owner scans the code with
+their swiyu wallet and presents their credential. Then press Enter.
+.PP
+When the verifier accepts the presentation,
+.B swiyu-enroll
+reads the given name, family name and birth date from it, normalizes them, and prints the
+binding value for
+.I username
+on standard output:
+.PP
+.RS
+.B swiyu1.\fIkey-id\fB.\fIhash\fR
+.RE
+.PP
+The hash is HMAC\-SHA256 over the username and the normalized claims, made with the
+.B active
+key of the key file. Nothing is printed when the verification fails, times out, or returns
+no usable claims.
+.PP
+The QR code, the prompt and every message go to standard error, so standard output holds
+only the value. Must run as root: the configuration and the key file must be owned by root.
+.SH OPTIONS
+.TP
+.BI \-\-config " path"
+Use another module configuration file. Default:
+.IR /etc/security/pam_swiyu.conf .
+.TP
+.B \-\-write
+Also store the value in the account's gecos field, as its fifth subfield (the "other"
+field), with
+.BR "usermod \-c" .
+The first four subfields are kept; anything after the fourth comma is replaced.
+Only accounts with a line in
+.I /etc/passwd
+are written; for an account from a directory service the value is printed and the command
+exits with status 1, so store it in the directory yourself.
+.TP
+.B \-\-
+Ends the options, for a username that starts with a dash.
+.SH EXIT STATUS
+.TP
+.B 0
+The value was printed, and written with
+.BR \-\-write .
+.TP
+.B 1
+The verification or the configuration failed, or the value could not be written.
+.TP
+.B 2
+Wrong command line.
+.SH FILES
+.TP
+.I /etc/security/pam_swiyu.conf
+Module configuration: the verifier, its trust anchor, the query, and
+.BR keys_file .
+.TP
+.I /etc/security/swiyu-keys.toml
+Binding keys, root:root mode 0600:
+.B active
+names the key for new bindings, and
+.B [keys]
+lists every key by id, each as base64 of 32 bytes. The package creates it with one random key
+at installation and never deletes it. If it, or a key in it, is lost, every account bound
+with that key must be enrolled again.
+.SH EXAMPLES
+Print the value for alice, then store it:
+.PP
+.RS
+.nf
+swiyu-enroll alice
+swiyu-enroll \-\-write alice
+.fi
+.RE
+.PP
+Rotate keys: add a new key to the key file, make it active, and enroll the accounts again over
+time. Bindings made with an older key work as long as that key stays listed.
+.SH SEE ALSO
+.BR usermod (8),
+.BR pam (8),
+.I /usr/share/doc/libpam-swiyu/

@@ -1,4 +1,5 @@
 //! The module configuration: `/etc/security/pam_swiyu.conf` (TOML) and the two files it names.
+//! The binding key file it names is loaded by [`crate::keys`].
 //!
 //! Every file is opened first and then checked through the open handle (owner, mode, type), so
 //! a file cannot be swapped between the check and the read. Keys and limits are documented in
@@ -14,6 +15,9 @@ use std::time::Duration;
 
 /// Default configuration file.
 pub const DEFAULT_PATH: &str = "/etc/security/pam_swiyu.conf";
+
+/// Default binding key file (`keys_file`, FR-012).
+pub const DEFAULT_KEYS_FILE: &str = "/etc/security/swiyu-keys.toml";
 
 /// Largest accepted size of each file: config, trust anchor, query.
 pub const MAX_FILE: u64 = 64 * 1024;
@@ -93,16 +97,28 @@ pub struct Config {
     pub debug: bool,
     /// QR drawing settings.
     pub qr: QrSettings,
+    /// Absolute path of the binding key file. Not read here: see [`crate::keys`].
+    pub keys_file: PathBuf,
 }
 
 /// Loads the configuration at `path`. Every file must be owned by `owner` (root, uid 0, in
 /// production). The config file must have no group or other permissions; the trust anchor
 /// and query file must not be writable by group or other.
 pub fn load(path: &Path, owner: u32) -> Result<Config, Denial> {
+    let raw: Raw = read_secret_toml(path, owner)?;
+    raw.validate(path, owner)
+}
+
+/// Reads a TOML file that may hold secrets: owned by `owner`, no group or other permissions,
+/// UTF-8. A parse error names only the line, because the parser's message can quote the
+/// offending value, such as a token or a key.
+pub(crate) fn read_secret_toml<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    owner: u32,
+) -> Result<T, Denial> {
     let text = read_checked(path, owner, 0o077)?;
     let text = String::from_utf8(text).map_err(|_| invalid(path, "not UTF-8"))?;
-    let raw: Raw = toml::from_str(&text).map_err(|e| {
-        // Only the line: the parser's message can quote the offending value, such as a token.
+    toml::from_str(&text).map_err(|e| {
         let line = e.span().map_or(0, |s| {
             text.as_bytes()[..s.start.min(text.len())]
                 .iter()
@@ -111,8 +127,7 @@ pub fn load(path: &Path, owner: u32) -> Result<Config, Denial> {
                 + 1
         });
         invalid(path, &format!("line {line}: invalid or unknown setting"))
-    })?;
-    raw.validate(path, owner)
+    })
 }
 
 /// The file as written, before validation.
@@ -137,6 +152,10 @@ struct Raw {
     qr_scale: Scale,
     #[serde(default = "default_colors")]
     qr_colors: bool,
+    #[serde(default = "default_binding_source")]
+    binding_source: String,
+    #[serde(default = "default_keys_file")]
+    keys_file: PathBuf,
 }
 
 fn default_timeout() -> u64 {
@@ -153,6 +172,14 @@ fn default_quiet_zone() -> u8 {
 
 fn default_colors() -> bool {
     true
+}
+
+fn default_binding_source() -> String {
+    "gecos".to_string()
+}
+
+fn default_keys_file() -> PathBuf {
+    PathBuf::from(DEFAULT_KEYS_FILE)
 }
 
 impl Raw {
@@ -185,6 +212,13 @@ impl Raw {
         if self.qr_quiet_zone > 4 {
             return Err(invalid(path, "qr_quiet_zone must be 0 to 4"));
         }
+        // FR-001: the account's gecos field is the only binding source implemented.
+        if self.binding_source != "gecos" {
+            return Err(invalid(path, "binding_source: only gecos is supported"));
+        }
+        if !self.keys_file.is_absolute() {
+            return Err(invalid(path, "keys_file must be an absolute path"));
+        }
         let trust_anchor = read_absolute(path, "trust_anchor", &self.trust_anchor, owner)?;
         let has_cert = ureq::tls::parse_pem(&trust_anchor)
             .any(|item| matches!(item, Ok(ureq::tls::PemItem::Certificate(_))));
@@ -214,6 +248,7 @@ impl Raw {
                 scale: self.qr_scale,
                 colors: self.qr_colors,
             },
+            keys_file: self.keys_file,
         })
     }
 }
@@ -285,7 +320,7 @@ fn read_checked(path: &Path, owner: u32, forbidden: u32) -> Result<Vec<u8>, Deni
     Ok(content)
 }
 
-fn invalid(file: &Path, reason: &str) -> Denial {
+pub(crate) fn invalid(file: &Path, reason: &str) -> Denial {
     Denial::Config {
         file: file.display().to_string(),
         reason: reason.to_string(),
@@ -379,6 +414,37 @@ mod tests {
         );
         assert_eq!(c.query, QUERY.as_bytes());
         assert_eq!(c.trust_anchor, PEM.as_bytes());
+        assert_eq!(c.keys_file, PathBuf::from("/etc/security/swiyu-keys.toml"));
+    }
+
+    #[test]
+    fn binding_settings_are_read() {
+        // FR-001, FR-012: gecos is the one source; the key file path is configurable.
+        let d = Dir::new();
+        let c = d
+            .load("binding_source = \"gecos\"\nkeys_file = \"/srv/keys/swiyu.toml\"")
+            .unwrap();
+        assert_eq!(c.keys_file, PathBuf::from("/srv/keys/swiyu.toml"));
+    }
+
+    #[test]
+    fn other_binding_sources_are_rejected() {
+        // FR-001: only gecos is implemented.
+        let d = Dir::new();
+        for source in ["ldap", "file", "", "GECOS"] {
+            let r = d.reason(&format!("binding_source = \"{source}\""));
+            assert_eq!(r, "binding_source: only gecos is supported", "{source}");
+        }
+    }
+
+    #[test]
+    fn relative_keys_file_is_rejected() {
+        // FR-012: like the other files, the key file path must be absolute.
+        let d = Dir::new();
+        for path in ["swiyu-keys.toml", "./keys.toml", ""] {
+            let r = d.reason(&format!("keys_file = \"{path}\""));
+            assert!(r.contains("keys_file"), "{path}: {r}");
+        }
     }
 
     #[test]

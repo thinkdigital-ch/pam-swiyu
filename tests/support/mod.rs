@@ -1,6 +1,7 @@
-//! Shared by the flow tests: a stand-in swiyu verifier over TLS on 127.0.0.1, and a helper that
-//! writes a configuration pointing at it. Uses the TEST-ONLY certificates in
-//! `tests/fixtures/test-only/`.
+//! Shared by the flow tests: a stand-in swiyu verifier over TLS on 127.0.0.1, a helper that
+//! writes a configuration and a binding key file pointing at it, and the expected binding
+//! value for a person. Uses the TEST-ONLY certificates in `tests/fixtures/test-only/` and
+//! TEST-ONLY keys.
 
 #![allow(
     dead_code,
@@ -11,6 +12,8 @@
     reason = "test support: a failed setup step aborts the test"
 )]
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use native_tls::{Identity, TlsAcceptor};
 use std::fs;
 use std::io::{Read, Write};
@@ -32,6 +35,19 @@ pub const DEEPLINK: &str = "swiyu-verify-sandbox://?client_id=decentralized_iden
 
 /// The verification id the stand-in hands out by default.
 pub const ID: &str = "5107b8dc-0483-40b7-a4e6-542f495421f5";
+
+/// TEST-ONLY binding key `k1`, the active key of every [`Setup`].
+pub const KEY_K1: [u8; 32] = [1; 32];
+/// TEST-ONLY binding key `k2`, for rotation tests.
+pub const KEY_K2: [u8; 32] = [2; 32];
+/// The account the flow tests log in as.
+pub const USER: &str = "alice";
+/// The presented given name.
+pub const GIVEN: &str = "Zoë";
+/// The presented family name.
+pub const FAMILY: &str = "Müller-Lüdenscheidt";
+/// The presented birth date.
+pub const BIRTH: &str = "1990-04-01";
 
 /// A query file like the one that works against the test verifier.
 pub const QUERY: &str = r#"{
@@ -71,6 +87,24 @@ impl Reply {
     /// A poll answer with the given state.
     pub fn state(state: &str) -> Self {
         Reply::json(200, &format!(r#"{{"id":"{ID}","state":"{state}"}}"#))
+    }
+    /// A `SUCCESS` poll answer whose `wallet_response.credential_subject_data` holds one
+    /// credential (DCQL id `login`) with these claims, like the real verifier's (R1).
+    pub fn success_with(given: &str, family: &str, birth_date: &str) -> Self {
+        let body = serde_json::json!({
+            "id": ID,
+            "state": "SUCCESS",
+            "wallet_response": {
+                "credential_subject_data": {
+                    "login": [{
+                        "given_name": given,
+                        "family_name": family,
+                        "birth_date": birth_date,
+                    }]
+                }
+            }
+        });
+        Reply::json(200, &body.to_string())
     }
 }
 
@@ -248,15 +282,16 @@ fn read_request(tls: &mut impl Read) -> Option<Recorded> {
     })
 }
 
-/// A temp dir with pam_swiyu.conf, the test CA as trust anchor and [`QUERY`], all mode 0600
-/// and owned by the test user.
+/// A temp dir with pam_swiyu.conf, the test CA as trust anchor, [`QUERY`] and `keys.toml`
+/// (active `k1` = [`KEY_K1`]), all mode 0600 and owned by the test user. The config names
+/// `keys.toml` as `keys_file`.
 pub struct Setup {
     /// The directory.
     pub dir: PathBuf,
 }
 
 impl Setup {
-    /// Writes a config for `verifier_url` plus `extra` TOML lines.
+    /// Writes a config for `verifier_url` plus `extra` TOML lines, and the key file.
     pub fn new(verifier_url: &str, extra: &str) -> Self {
         static N: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
@@ -272,15 +307,32 @@ impl Setup {
             &fs::read_to_string(fixtures().join("ca.pem")).expect("ca"),
         );
         s.write("query.json", QUERY);
+        s.keys("k1", &[("k1", KEY_K1)]);
         s.write(
             "pam_swiyu.conf",
             &format!(
-                "verifier_url = \"{verifier_url}\"\ntrust_anchor = \"{}\"\nquery_file = \"{}\"\n{extra}\n",
+                "verifier_url = \"{verifier_url}\"\ntrust_anchor = \"{}\"\nquery_file = \"{}\"\n\
+                 keys_file = \"{}\"\n{extra}\n",
                 s.path("ca.pem").display(),
-                s.path("query.json").display()
+                s.path("query.json").display(),
+                s.keys_file().display()
             ),
         );
         s
+    }
+
+    /// Rewrites the key file (mode 0600) with `active` and the listed keys, standard base64.
+    pub fn keys(&self, active: &str, keys: &[(&str, [u8; 32])]) {
+        let mut text = format!("active = \"{active}\"\n\n[keys]\n");
+        for (kid, key) in keys {
+            text.push_str(&format!("{kid} = \"{}\"\n", STANDARD.encode(key)));
+        }
+        self.write("keys.toml", &text);
+    }
+
+    /// The key file the config names.
+    pub fn keys_file(&self) -> PathBuf {
+        self.path("keys.toml")
     }
 
     /// Writes `name` in the dir with mode 0600.
@@ -312,10 +364,87 @@ impl Drop for Setup {
     }
 }
 
+/// The binding value an administrator stores for `user`, made through the public
+/// `pam_swiyu::binding` API with key `kid` = `key`.
+pub fn value(
+    user: &str,
+    kid: &str,
+    key: &[u8; 32],
+    given: &str,
+    family: &str,
+    birth: &str,
+) -> String {
+    let id = pam_swiyu::binding::normalize(given, family, birth).expect("valid claims");
+    let hash = pam_swiyu::binding::mac(key, user, &id).expect("hmac");
+    pam_swiyu::binding::Value {
+        kid: kid.to_string(),
+        hash,
+    }
+    .to_string()
+}
+
 /// An origin on 127.0.0.1 where nothing listens.
 pub fn closed_origin() -> String {
     let l = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = l.local_addr().expect("addr").port();
     drop(l);
     format!("https://127.0.0.1:{port}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_writes_a_private_key_file_named_by_the_config() {
+        let s = Setup::new("https://verifier.example", "");
+        let meta = fs::metadata(s.keys_file()).expect("keys.toml");
+        assert_eq!(meta.mode() & 0o777, 0o600);
+        let conf = fs::read_to_string(s.config()).expect("config");
+        assert!(conf.contains(&format!("keys_file = \"{}\"", s.keys_file().display())));
+        let keys = fs::read_to_string(s.keys_file()).expect("keys");
+        assert_eq!(
+            keys,
+            format!(
+                "active = \"k1\"\n\n[keys]\nk1 = \"{}\"\n",
+                STANDARD.encode(KEY_K1)
+            )
+        );
+    }
+
+    #[test]
+    fn keys_rewrites_the_key_file() {
+        let s = Setup::new("https://verifier.example", "");
+        s.keys("k2", &[("k1", KEY_K1), ("k2", KEY_K2)]);
+        let keys = fs::read_to_string(s.keys_file()).expect("keys");
+        assert!(keys.starts_with("active = \"k2\"\n"));
+        assert!(keys.contains(&format!("k2 = \"{}\"", STANDARD.encode(KEY_K2))));
+        assert_eq!(
+            fs::metadata(s.keys_file()).expect("meta").mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn success_with_carries_the_claims() {
+        let r = Reply::success_with(GIVEN, FAMILY, BIRTH);
+        let v: serde_json::Value = serde_json::from_slice(&r.body).expect("json");
+        assert_eq!(v["state"], "SUCCESS");
+        let c = &v["wallet_response"]["credential_subject_data"]["login"][0];
+        assert_eq!(c["given_name"], GIVEN);
+        assert_eq!(c["family_name"], FAMILY);
+        assert_eq!(c["birth_date"], BIRTH);
+    }
+
+    #[test]
+    fn value_is_a_parseable_binding_for_the_key() {
+        let v = value(USER, "k1", &KEY_K1, GIVEN, FAMILY, BIRTH);
+        assert!(v.starts_with("swiyu1.k1."), "{v}");
+        let parsed = pam_swiyu::binding::Value::parse(&v).expect("parse");
+        assert_eq!(parsed.to_string(), v);
+        assert_ne!(v, value(USER, "k1", &KEY_K2, GIVEN, FAMILY, BIRTH));
+        assert_ne!(v, value("bob", "k1", &KEY_K1, GIVEN, FAMILY, BIRTH));
+        // Equivalent spellings give the same value (FR-002).
+        assert_eq!(v, value(USER, "k1", &KEY_K1, "  ZOË ", FAMILY, BIRTH));
+    }
 }
