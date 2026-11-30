@@ -165,7 +165,9 @@ fn thread_exit_after_unload_does_not_crash() {
 }
 
 /// FR-003, FR-004, FR-006: many short-lived threads log in and exit while the main thread keeps
-/// making unrelated PAM calls. No crash, and every login is denied.
+/// making unrelated PAM calls. No crash, and every login is denied. A stress test, not the
+/// regression guard: the unguided race is too narrow to hit on demand, so it passes on a module
+/// that can be unloaded too; `thread_exit_after_unload_does_not_crash` is the guard.
 #[test]
 fn concurrent_login_threads_do_not_crash() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
