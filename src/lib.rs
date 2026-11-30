@@ -9,3 +9,54 @@
 
 /// The PAM service-module ABI: the `pam_sm_*` entry points that `libpam` calls.
 pub mod pam;
+
+/// The module version, `MAJOR.MINOR.PATCH`, taken from `version` in `Cargo.toml`, the only
+/// place it is written.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// [`VERSION`] as a NUL-terminated C string, checked at compile time.
+const VERSION_C: &core::ffi::CStr =
+    match core::ffi::CStr::from_bytes_with_nul(concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes())
+    {
+        Ok(version) => version,
+        #[allow(clippy::panic, reason = "const-eval only; fails the build, never runs")]
+        Err(_) => panic!("crate version contains a NUL byte"),
+    };
+
+/// Returns the module version (for example `"0.1.0"`) as a NUL-terminated C string.
+///
+/// The pointer refers to static memory that lives as long as the module is loaded; the
+/// caller must not free it.
+#[unsafe(no_mangle)]
+pub extern "C" fn pam_swiyu_version() -> *const core::ffi::c_char {
+    VERSION_C.as_ptr()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_is_semver() {
+        let parts: Vec<&str> = VERSION.split('.').collect();
+        assert_eq!(parts.len(), 3, "{VERSION} is not MAJOR.MINOR.PATCH");
+        for part in parts {
+            assert!(
+                !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()),
+                "{VERSION} has a non-numeric part: {part:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn c_version_matches() {
+        // SAFETY: pam_swiyu_version returns a pointer to a static NUL-terminated string.
+        let c = unsafe { core::ffi::CStr::from_ptr(pam_swiyu_version()) };
+        assert_eq!(c.to_str().unwrap(), VERSION);
+    }
+
+    #[test]
+    fn version_matches_manifest() {
+        assert_eq!(VERSION, env!("CARGO_PKG_VERSION"));
+    }
+}
