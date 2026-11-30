@@ -1,0 +1,150 @@
+//! Integration test (SC-004): load the built module through the real Linux-PAM library and
+//! check that a PAM stack using it denies every request, without crashing this process.
+//!
+//! Needs `libpam0g-dev` (the `libpam.so` link library) and a prior `cargo build` (see `make test`). Writes only to a temporary directory;
+//! never touches `/etc/pam.d/`.
+
+#![allow(
+    clippy::expect_used,
+    reason = "test code: a failed setup step should abort the test with a message"
+)]
+
+use core::ffi::{c_char, c_int, c_void};
+use std::ffi::CString;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const PAM_SUCCESS: c_int = 0;
+const PAM_AUTH_ERR: c_int = 7;
+const PAM_CONV_ERR: c_int = 19;
+const PAM_IGNORE: c_int = 25;
+const PAM_ESTABLISH_CRED: c_int = 0x2;
+const PAM_UPDATE_AUTHTOK: c_int = 0x2000;
+
+/// `struct pam_conv`.
+#[repr(C)]
+struct PamConv {
+    conv: extern "C" fn(c_int, *mut *const c_void, *mut *mut c_void, *mut c_void) -> c_int,
+    appdata_ptr: *mut c_void,
+}
+
+/// A conversation function that refuses every prompt.
+extern "C" fn refuse_conversation(
+    _num_msg: c_int,
+    _msg: *mut *const c_void,
+    _resp: *mut *mut c_void,
+    _appdata: *mut c_void,
+) -> c_int {
+    PAM_CONV_ERR
+}
+
+#[link(name = "pam")]
+unsafe extern "C" {
+    fn pam_start_confdir(
+        service: *const c_char,
+        user: *const c_char,
+        conv: *const PamConv,
+        confdir: *const c_char,
+        pamh: *mut *mut c_void,
+    ) -> c_int;
+    fn pam_authenticate(pamh: *mut c_void, flags: c_int) -> c_int;
+    fn pam_setcred(pamh: *mut c_void, flags: c_int) -> c_int;
+    fn pam_acct_mgmt(pamh: *mut c_void, flags: c_int) -> c_int;
+    fn pam_open_session(pamh: *mut c_void, flags: c_int) -> c_int;
+    fn pam_close_session(pamh: *mut c_void, flags: c_int) -> c_int;
+    fn pam_chauthtok(pamh: *mut c_void, flags: c_int) -> c_int;
+    fn pam_end(pamh: *mut c_void, status: c_int) -> c_int;
+}
+
+/// The cdylib that `cargo build` puts next to this test binary: `target/<profile>/libpam_swiyu.so`.
+fn module_path() -> PathBuf {
+    let exe = std::env::current_exe().expect("test binary path");
+    let profile_dir = exe
+        .parent() // target/<profile>/deps
+        .and_then(|deps| deps.parent()) // target/<profile>
+        .expect("target profile directory");
+    let module = profile_dir.join("libpam_swiyu.so");
+    // `cargo test` builds only the rlib, never the cdylib, so the module must be built first:
+    // `make test` runs `cargo build` before `cargo test`.
+    assert!(
+        module.is_file(),
+        "module not built: {} (run `cargo build` first, or use `make test`)",
+        module.display()
+    );
+    module
+}
+
+/// A fresh, unique temporary directory holding a PAM service file that uses the module for
+/// every management group.
+fn write_service(service: &str, module: &Path) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("pam-swiyu-test-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let m = module.display();
+    let config = format!(
+        "auth required {m}\naccount required {m}\npassword required {m}\nsession required {m}\n"
+    );
+    std::fs::write(dir.join(service), config).expect("write service file");
+    dir
+}
+
+fn assert_failure(call: &str, got: c_int) {
+    assert_ne!(got, PAM_SUCCESS, "{call} must not succeed");
+    assert_ne!(got, PAM_IGNORE, "{call} must not return PAM_IGNORE");
+}
+
+#[test]
+fn pam_stack_with_module_denies_everything() {
+    let module = module_path();
+    let service = "pam-swiyu-test";
+    let confdir = write_service(service, &module);
+
+    let c_service = CString::new(service).expect("service name");
+    let c_user = CString::new("nobody").expect("user name");
+    let c_confdir = CString::new(confdir.to_str().expect("utf-8 temp path")).expect("confdir");
+    let conv = PamConv {
+        conv: refuse_conversation,
+        appdata_ptr: core::ptr::null_mut(),
+    };
+    let mut pamh: *mut c_void = core::ptr::null_mut();
+
+    // SAFETY: all pointers point to live, NUL-terminated strings or initialised structs that
+    // outlive the PAM transaction; `pamh` is a valid out-pointer.
+    let started = unsafe {
+        pam_start_confdir(
+            c_service.as_ptr(),
+            c_user.as_ptr(),
+            &conv,
+            c_confdir.as_ptr(),
+            &mut pamh,
+        )
+    };
+    assert_eq!(started, PAM_SUCCESS, "pam_start_confdir failed");
+    assert!(!pamh.is_null());
+
+    // SAFETY: `pamh` is the live handle returned by pam_start_confdir and ended only below.
+    let results = unsafe {
+        [
+            ("pam_authenticate", pam_authenticate(pamh, 0)),
+            ("pam_setcred", pam_setcred(pamh, PAM_ESTABLISH_CRED)),
+            ("pam_acct_mgmt", pam_acct_mgmt(pamh, 0)),
+            ("pam_open_session", pam_open_session(pamh, 0)),
+            ("pam_close_session", pam_close_session(pamh, 0)),
+            ("pam_chauthtok", pam_chauthtok(pamh, PAM_UPDATE_AUTHTOK)),
+        ]
+    };
+    // SAFETY: `pamh` is live and is not used after this call.
+    unsafe { pam_end(pamh, results[0].1) };
+    std::fs::remove_dir_all(&confdir).expect("remove temp dir");
+
+    assert_eq!(
+        results[0].1, PAM_AUTH_ERR,
+        "pam_authenticate must return PAM_AUTH_ERR"
+    );
+    for (call, got) in results {
+        assert_failure(call, got);
+    }
+}

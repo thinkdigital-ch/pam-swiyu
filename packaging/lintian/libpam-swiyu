@@ -1,0 +1,3 @@
+# The configuration file may hold secrets in later releases, so it must be readable and
+# writable by root only (FR-014, constitution: secrets only in root-owned files).
+libpam-swiyu: non-standard-file-perm 0600 != 0644 [etc/security/pam_swiyu.conf]
