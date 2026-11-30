@@ -304,7 +304,7 @@ fn qr_and_prompt_arrive_in_one_conversation_call() {
     let call = &calls[0];
     assert_eq!(call.len(), 2);
     assert_eq!(call[0].0, 4, "first message is PAM_TEXT_INFO");
-    assert!(call[0].1.contains("\x1b[30;107m"), "the QR code");
+    assert!(call[0].1.starts_with("\x1b[97;40m\n"), "the QR code");
     assert_eq!(call[1], (1, pam_swiyu::auth::PROMPT.to_string()));
     assert_eq!(s.polls(), 1);
 }

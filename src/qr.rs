@@ -1,21 +1,26 @@
 //! Draws a verification link as a QR code for a text terminal (research R5).
 //!
-//! The code is encoded with `qrcodegen` and drawn with block characters. Every line is
-//! wrapped in ANSI black on bright white, so a dark terminal theme does not invert the code.
+//! The code is encoded with `qrcodegen` and drawn with block characters, which mark the light
+//! modules (the quiet zone too). A line before the code sets bright white on black, and a line
+//! after it resets the colors, so the code is right on any terminal theme. A client that drops
+//! the escape character, such as PuTTY, shows the blocks in its own text color: on the usual
+//! dark background the code is still right, and the leftover color text stays on its own lines
+//! instead of shifting the rows.
 
 use crate::config::{Ecc, QrSettings, Scale};
 use crate::log::Denial;
 use qrcodegen::{QrCode, QrCodeEcc};
 
-/// ANSI SGR that starts every line: black foreground on bright white background.
-pub const LINE_START: &str = "\x1b[30;107m";
-/// ANSI SGR that ends every line: reset all attributes.
-pub const LINE_END: &str = "\x1b[0m";
+/// ANSI SGR on its own line before the code: bright white foreground on black background.
+pub const COLORS_ON: &str = "\x1b[97;40m";
+/// ANSI SGR on its own line after the code: reset all attributes.
+pub const COLORS_OFF: &str = "\x1b[0m";
 
 /// Draws `text` as a QR code with the given settings.
 ///
-/// Returns the lines joined with `\n` (no trailing newline). A text too long for a QR code
-/// at the chosen error correction level is [`Denial::Malformed`].
+/// Returns the lines joined with `\n` (no trailing newline): [`COLORS_ON`], the rows of the
+/// code, [`COLORS_OFF`]. A text too long for a QR code at the chosen error correction level is
+/// [`Denial::Malformed`].
 pub fn render(text: &str, s: &QrSettings) -> Result<String, Denial> {
     let ecc = match s.ecc {
         Ecc::Low => QrCodeEcc::Low,
@@ -28,33 +33,36 @@ pub fn render(text: &str, s: &QrSettings) -> Result<String, Denial> {
     let q = i32::from(s.quiet_zone);
     let first = -q;
     let end = code.size() + q;
-    // get_module answers false (light) outside the code, which draws the quiet zone.
-    let dark = |x: i32, y: i32| code.get_module(x, y);
+    // get_module answers false (dark = false) outside the code, which draws the quiet zone.
+    let light = |x: i32, y: i32| !code.get_module(x, y);
 
-    let mut lines = Vec::new();
+    let mut lines = vec![COLORS_ON.to_string()];
     match s.scale {
         Scale::Compact => {
             for y in (first..end).step_by(2) {
-                let cells: String = (first..end)
-                    .map(|x| match (dark(x, y), dark(x, y + 1)) {
-                        (true, true) => '█',
-                        (true, false) => '▀',
-                        (false, true) => '▄',
-                        (false, false) => ' ',
-                    })
-                    .collect();
-                lines.push(format!("{LINE_START}{cells}{LINE_END}"));
+                lines.push(
+                    (first..end)
+                        .map(|x| match (light(x, y), light(x, y + 1)) {
+                            (true, true) => '█',
+                            (true, false) => '▀',
+                            (false, true) => '▄',
+                            (false, false) => ' ',
+                        })
+                        .collect(),
+                );
             }
         }
         Scale::Large => {
             for y in first..end {
-                let cells: String = (first..end)
-                    .map(|x| if dark(x, y) { "██" } else { "  " })
-                    .collect();
-                lines.push(format!("{LINE_START}{cells}{LINE_END}"));
+                lines.push(
+                    (first..end)
+                        .map(|x| if light(x, y) { "██" } else { "  " })
+                        .collect(),
+                );
             }
         }
     }
+    lines.push(COLORS_OFF.to_string());
     Ok(lines.join("\n"))
 }
 
@@ -77,21 +85,19 @@ mod tests {
         settings(Ecc::Low, 2, Scale::Compact)
     }
 
-    /// The cells of each line, without the color codes.
+    /// The cells of each row of the code, without the color lines around it.
     fn cells(drawn: &str) -> Vec<Vec<char>> {
-        drawn
-            .split('\n')
-            .map(|line| {
-                let inner = line
-                    .strip_prefix(LINE_START)
-                    .and_then(|l| l.strip_suffix(LINE_END))
-                    .unwrap_or_else(|| panic!("line not wrapped in SGR codes: {line:?}"));
-                inner.chars().collect()
-            })
+        let lines: Vec<&str> = drawn.split('\n').collect();
+        assert_eq!(lines.first(), Some(&COLORS_ON), "first line");
+        assert_eq!(lines.last(), Some(&COLORS_OFF), "last line");
+        lines[1..lines.len() - 1]
+            .iter()
+            .map(|l| l.chars().collect())
             .collect()
     }
 
-    /// Turns a drawing back into a module matrix (true = dark), quiet zone included.
+    /// Turns a drawing back into a module matrix (true = dark), quiet zone included. Block
+    /// characters are the light modules.
     fn decode(drawn: &str, scale: Scale) -> Vec<Vec<bool>> {
         let mut rows = Vec::new();
         for line in cells(drawn) {
@@ -101,10 +107,10 @@ mod tests {
                     let mut bottom = Vec::new();
                     for c in line {
                         let (t, b) = match c {
-                            '█' => (true, true),
-                            '▀' => (true, false),
-                            '▄' => (false, true),
-                            ' ' => (false, false),
+                            '█' => (false, false),
+                            '▀' => (false, true),
+                            '▄' => (true, false),
+                            ' ' => (true, true),
                             other => panic!("unexpected cell {other:?}"),
                         };
                         top.push(t);
@@ -117,8 +123,8 @@ mod tests {
                     let row = line
                         .chunks(2)
                         .map(|pair| match pair {
-                            ['█', '█'] => true,
-                            [' ', ' '] => false,
+                            ['█', '█'] => false,
+                            [' ', ' '] => true,
                             other => panic!("unexpected cell pair {other:?}"),
                         })
                         .collect();
@@ -188,14 +194,39 @@ mod tests {
     }
 
     #[test]
-    fn every_line_is_colored_and_reset() {
+    fn colors_are_set_once_on_their_own_lines() {
         for scale in [Scale::Compact, Scale::Large] {
             let drawn = render("x", &settings(Ecc::Low, 1, scale)).unwrap();
-            for line in drawn.split('\n') {
-                assert!(line.starts_with("\x1b[30;107m"), "{line:?}");
-                assert!(line.ends_with("\x1b[0m"), "{line:?}");
+            let lines: Vec<&str> = drawn.split('\n').collect();
+            assert_eq!(lines[0], "\x1b[97;40m");
+            assert_eq!(lines[lines.len() - 1], "\x1b[0m");
+            for row in &lines[1..lines.len() - 1] {
+                assert!(!row.contains('\x1b'), "{row:?}");
             }
             assert!(!drawn.ends_with('\n'));
+        }
+    }
+
+    #[test]
+    fn without_colors_the_code_is_right_on_a_dark_background() {
+        // A client that strips the escape character (PuTTY) shows the blocks in its light
+        // text color on a dark background: blocks must be the light modules, so the quiet
+        // zone is solid blocks and the finder pattern's dark border is blank.
+        for scale in [Scale::Compact, Scale::Large] {
+            let drawn = render(DEEPLINK, &settings(Ecc::Low, 2, scale)).unwrap();
+            let rows = cells(&drawn);
+            assert!(rows[0].iter().all(|c| *c == '█'), "quiet zone row");
+            let border = if scale == Scale::Compact { 2 } else { 4 };
+            assert!(
+                rows[1..rows.len() - 1]
+                    .iter()
+                    .all(|r| r[..border].iter().all(|c| *c == '█'))
+            );
+            let corner = match scale {
+                Scale::Compact => rows[1][2],
+                Scale::Large => rows[2][4],
+            };
+            assert_eq!(corner, ' ', "finder pattern corner is dark");
         }
     }
 

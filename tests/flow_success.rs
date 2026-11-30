@@ -48,7 +48,7 @@ fn pending_pending_success_is_verified_but_unbound() {
     assert_eq!(prompts.len(), 1);
     let (qr, text, polls_before) = &prompts[0];
     assert!(
-        qr.contains("\x1b[30;107m"),
+        qr.starts_with("\x1b[97;40m\n"),
         "QR is not drawn with ANSI colors"
     );
     assert_eq!(text, PROMPT);

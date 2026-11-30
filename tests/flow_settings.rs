@@ -97,18 +97,20 @@ fn qr_settings_change_the_drawn_code() {
         "/management",
         "qr_scale = \"large\"\nqr_ecc = \"high\"\nqr_quiet_zone = 4",
     );
-    let width = |qr: &str| qr.lines().next().map_or(0, |l| l.chars().count());
+    // The first and last lines only set and reset the colors; the rows of the code are between.
+    let width = |qr: &str| qr.lines().nth(1).map_or(0, |l| l.chars().count());
     let height = |qr: &str| qr.lines().count();
     assert!(width(&large.qr) > width(&small.qr));
     assert!(height(&large.qr) > height(&small.qr));
-    // FR-008 defaults: the real 336-character deeplink fits in 80 columns, ANSI codes aside.
-    let visible = small.qr.lines().next().map_or(0, |l| {
-        l.replace("\x1b[30;107m", "")
-            .replace("\x1b[0m", "")
-            .chars()
-            .count()
-    });
-    assert!(visible <= 80, "default QR is {visible} columns");
+    // FR-008 defaults: the real 336-character deeplink fits in 80 columns, with room for a
+    // client's prefix such as PuTTY's "| ", even when the client shows the color codes as text.
+    let widest = small
+        .qr
+        .lines()
+        .map(|l| l.replace('\x1b', "").chars().count())
+        .max()
+        .unwrap_or(0);
+    assert!(widest <= 78, "default QR is {widest} columns");
 }
 
 #[test]
