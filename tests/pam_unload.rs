@@ -27,8 +27,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use support::{
-    PAM_AUTH_ERR, PamConv, module_path, pam_authenticate, pam_end, pam_start_confdir,
-    refuse_conversation,
+    PAM_AUTH_ERR, PAM_ESTABLISH_CRED, PamConv, module_path, pam_authenticate, pam_end, pam_setcred,
+    pam_start_confdir, press_enter, refuse_conversation,
 };
 
 mod support;
@@ -86,13 +86,17 @@ fn services(config: &Path) -> PathBuf {
     dir
 }
 
-/// One full transaction for `nobody`: start, authenticate, end. Returns the authenticate result.
-fn login(service: &str, dir: &Path) -> c_int {
+/// A conversation function, as libpam calls it.
+type Conv = extern "C" fn(c_int, *mut *const c_void, *mut *mut c_void, *mut c_void) -> c_int;
+
+/// One full transaction for `nobody`: start, authenticate, set credentials, end. Returns the
+/// authenticate result.
+fn login(service: &str, dir: &Path, conv: Conv) -> c_int {
     let c_service = CString::new(service).expect("service name");
     let c_user = CString::new("nobody").expect("user name");
     let c_dir = CString::new(dir.to_str().expect("utf-8 temp path")).expect("confdir");
     let conv = PamConv {
-        conv: refuse_conversation,
+        conv,
         appdata_ptr: core::ptr::null_mut(),
     };
     let mut pamh: *mut c_void = core::ptr::null_mut();
@@ -110,6 +114,8 @@ fn login(service: &str, dir: &Path) -> c_int {
     assert_eq!(started, 0, "pam_start_confdir failed");
     // SAFETY: `pamh` is the live handle returned above.
     let got = unsafe { pam_authenticate(pamh, 0) };
+    // SAFETY: as above. Its result does not matter here, only that it runs the module.
+    unsafe { pam_setcred(pamh, PAM_ESTABLISH_CRED) };
     // SAFETY: `pamh` is live and is not used after this call.
     unsafe { pam_end(pamh, got) };
     got
@@ -122,21 +128,23 @@ fn module_mapped() -> bool {
         .contains("libpam_swiyu.so")
 }
 
-/// FR-002, FR-003: a login thread exits while another thread makes an unrelated PAM call. On a
-/// module that can be unloaded, the call unmaps it and the exiting thread then runs the
-/// module's key destructor in unmapped memory (crashed 10 of 10 runs before the fix).
-#[test]
-fn thread_exit_after_unload_does_not_crash() {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+/// The guided race: a login thread that used the module exits while the main thread makes an
+/// unrelated PAM call. On a module that can be unloaded, the call unmaps it and the exiting
+/// thread then runs the module's key destructor in unmapped memory. Asserts the module is still
+/// mapped after the unrelated call. Returns the login's authenticate result, or `None` when not
+/// run as root.
+fn exit_during_unload(verifier_url: &str, extra: &str, conv: Conv) -> Option<c_int> {
     let key = hold_key();
-    let setup = support::Setup::new(&support::closed_origin(), "");
+    let setup = support::Setup::new(verifier_url, extra);
     if setup.owner() != 0 {
         eprintln!(
             "skipped: the module refuses a config not owned by root, so this runs only as root"
         );
-        return;
+        return None;
     }
     let dir = services(&setup.config());
+    IN_KEY_DTORS.store(false, Ordering::SeqCst);
+    UNLOAD_DONE.store(false, Ordering::SeqCst);
 
     let d = dir.clone();
     let thread = std::thread::spawn(move || {
@@ -145,23 +153,51 @@ fn thread_exit_after_unload_does_not_crash() {
             unsafe { pthread_setspecific(key, core::ptr::dangling::<c_void>()) },
             0
         );
-        login("swiyu", &d)
+        login("swiyu", &d, conv)
     });
+    // The login itself may take up to its timeout before the thread exits.
     let start = Instant::now();
-    while !IN_KEY_DTORS.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(10) {
+    while !IN_KEY_DTORS.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(30) {
         std::thread::yield_now();
     }
     assert!(
         IN_KEY_DTORS.load(Ordering::SeqCst),
         "the login thread never reached its key destructors"
     );
-    login("other", &dir);
+    login("other", &dir, refuse_conversation);
     let mapped = module_mapped();
     UNLOAD_DONE.store(true, Ordering::SeqCst);
     let got = thread.join().expect("login thread");
     std::fs::remove_dir_all(&dir).expect("remove temp dir");
-    assert_eq!(got, PAM_AUTH_ERR, "an unreachable verifier must deny");
     assert!(mapped, "the module must stay mapped after its pam_end");
+    Some(got)
+}
+
+/// FR-002, FR-003: the guided race with a verifier that cannot be reached (crashed 10 of 10 runs
+/// before the fix).
+#[test]
+fn thread_exit_after_unload_does_not_crash() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(got) = exit_during_unload(&support::closed_origin(), "", refuse_conversation) {
+        assert_eq!(got, PAM_AUTH_ERR, "an unreachable verifier must deny");
+    }
+}
+
+/// FR-003: the guided race after a login that timed out (the verifier stays pending).
+#[test]
+fn thread_exit_after_timed_out_login_does_not_crash() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let s = support::StandIn::start(
+        support::Reply::started(),
+        vec![support::Reply::state("PENDING")],
+    );
+    if let Some(got) = exit_during_unload(&s.verifier_url(), "timeout = 10", press_enter) {
+        assert_eq!(got, PAM_AUTH_ERR, "a timed-out login must deny");
+        assert!(
+            s.polls() > 0,
+            "the login must have polled before timing out"
+        );
+    }
 }
 
 /// FR-003, FR-004, FR-006: many short-lived threads log in and exit while the main thread keeps
@@ -184,10 +220,10 @@ fn concurrent_login_threads_do_not_crash() {
         let threads: Vec<_> = (0..8)
             .map(|_| {
                 let d = dir.clone();
-                std::thread::spawn(move || login("swiyu", &d))
+                std::thread::spawn(move || login("swiyu", &d, refuse_conversation))
             })
             .collect();
-        login("other", &dir);
+        login("other", &dir, refuse_conversation);
         for t in threads {
             assert_eq!(
                 t.join().expect("login thread"),

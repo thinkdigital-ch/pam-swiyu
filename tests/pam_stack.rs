@@ -17,18 +17,16 @@ use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use support::{
-    PAM_AUTH_ERR, PAM_CONV_ERR, PamConv, module_path, pam_authenticate, pam_end, pam_start_confdir,
-    refuse_conversation,
+    PAM_AUTH_ERR, PAM_CONV_ERR, PAM_ESTABLISH_CRED, PAM_SUCCESS, PamConv, PamResponse, calloc,
+    module_path, pam_authenticate, pam_end, pam_setcred, pam_start_confdir, press_enter,
+    refuse_conversation, strdup,
 };
 
-const PAM_SUCCESS: c_int = 0;
 const PAM_IGNORE: c_int = 25;
-const PAM_ESTABLISH_CRED: c_int = 0x2;
 const PAM_UPDATE_AUTHTOK: c_int = 0x2000;
 
 #[link(name = "pam")]
 unsafe extern "C" {
-    fn pam_setcred(pamh: *mut c_void, flags: c_int) -> c_int;
     fn pam_acct_mgmt(pamh: *mut c_void, flags: c_int) -> c_int;
     fn pam_open_session(pamh: *mut c_void, flags: c_int) -> c_int;
     fn pam_close_session(pamh: *mut c_void, flags: c_int) -> c_int;
@@ -170,18 +168,6 @@ mod support;
 struct PamMessage {
     style: c_int,
     text: *const c_char,
-}
-
-/// `struct pam_response`.
-#[repr(C)]
-struct PamResponse {
-    resp: *mut c_char,
-    retcode: c_int,
-}
-
-unsafe extern "C" {
-    fn calloc(n: usize, size: usize) -> *mut c_void;
-    fn strdup(s: *const c_char) -> *mut c_char;
 }
 
 /// Every conversation call: its messages as (style, text).
@@ -399,25 +385,6 @@ fn valid_user_rules() {
     for bad in ["", "a:b", "a,b", "a\nb", "a\0b"] {
         assert!(!valid_user(bad), "{bad:?}");
     }
-}
-
-/// A conversation that answers every prompt with an empty line (Enter) and records nothing.
-extern "C" fn press_enter(
-    num_msg: c_int,
-    _msg: *mut *const c_void,
-    resp: *mut *mut c_void,
-    _appdata: *mut c_void,
-) -> c_int {
-    let n = usize::try_from(num_msg).expect("num_msg");
-    // SAFETY: as in enter_conversation; the responses are malloc'd, as libpam requires.
-    unsafe {
-        let answers = calloc(n, size_of::<PamResponse>()).cast::<PamResponse>();
-        for i in 0..n {
-            (*answers.add(i)).resp = strdup(c"".as_ptr());
-        }
-        *resp = answers.cast();
-    }
-    PAM_SUCCESS
 }
 
 /// A real account whose gecos field holds `gecos`, removed again on drop.
