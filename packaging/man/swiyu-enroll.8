@@ -19,19 +19,24 @@ their swiyu wallet and presents their credential. Then press Enter.
 .PP
 When the verifier accepts the presentation,
 .B swiyu-enroll
-reads the given name, family name and birth date from it, normalizes them, and prints the
+reads the claims the query file requests from it, normalizes them, and prints the
 binding value for
 .I username
 on standard output:
 .PP
 .RS
-.B swiyu1.\fIkey-id\fB.\fIhash\fR
+.B swiyu2.\fIkey-id\fB.\fIhash\fR
 .RE
 .PP
 The hash is HMAC\-SHA256 over the username and the normalized claims, made with the
 .B active
 key of the key file. Nothing is printed when the verification fails, times out, or returns
 no usable claims.
+.PP
+The value is valid only for the claims the query file requests now. After a change to the
+requested claims, enroll every account again. Values made by pam_swiyu 0.3 (prefix
+.BR swiyu1 )
+are no longer accepted; enroll those accounts again too.
 .PP
 The QR code, the prompt and every message go to standard error, so standard output holds
 only the value. Must run as root: the configuration and the key file must be owned by root.

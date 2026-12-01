@@ -64,12 +64,63 @@ fn success_without_claims_prints_nothing() {
 
 #[test]
 fn invalid_claims_print_nothing() {
+    // Spec 006 FR-005: a requested claim that is empty or missing gives no value.
+    let (r, _) = enroll_with(vec![Reply::success_with(GIVEN, " ", BIRTH)], "", "\n");
+    assert!(matches!(r, Err(Denial::Claims { .. })), "{r:?}");
     let (r, _) = enroll_with(
-        vec![Reply::success_with(GIVEN, FAMILY, "1990-13-01")],
+        vec![Reply::success_subject(
+            serde_json::json!({"given_name": GIVEN, "family_name": FAMILY}),
+        )],
         "",
         "\n",
     );
-    assert!(matches!(r, Err(Denial::Claims { .. })), "{r:?}");
+    assert_eq!(
+        r,
+        Err(Denial::Claims {
+            id: ID.into(),
+            reason: "claim birth_date is missing".into()
+        })
+    );
+}
+
+#[test]
+fn enroll_under_a_custom_claim_set_gives_a_value_login_accepts() {
+    // Spec 006 FR-004, SC-001: enroll and login derive the same claim set from one query.
+    let subject = serde_json::json!({
+        "given_name": GIVEN, "family_name": FAMILY, "birth_date": BIRTH,
+        "document_number": "X1234567"
+    });
+    let query = support::query_for(&["document_number", "given_name", "family_name"]);
+    let s = StandIn::start(
+        Reply::started(),
+        vec![Reply::success_subject(subject.clone())],
+    );
+    let setup = Setup::new(&s.verifier_url(), "poll_interval = 1");
+    setup.write("query.json", &query);
+    let value = enroll::run(
+        &args(&setup),
+        setup.owner(),
+        &mut Vec::new(),
+        &mut Cursor::new(b"\n".to_vec()),
+        |_, _| {},
+    )
+    .expect("enrolled");
+    assert!(value.starts_with("swiyu2.k1."), "{value}");
+    // It is not the value for the default claim set.
+    assert_ne!(
+        value,
+        support::value(USER, "k1", &KEY_K1, GIVEN, FAMILY, BIRTH)
+    );
+    let gecos = format!(",,,,{value}");
+    let r = pam_swiyu::auth::run(
+        &setup.config(),
+        setup.owner(),
+        USER,
+        |_| Some(gecos.clone()),
+        |_, _| true,
+        |_, _| {},
+    );
+    assert_eq!(r.map(|g| g.id), Ok(ID.to_string()));
 }
 
 #[test]
@@ -309,4 +360,49 @@ fn write_with_the_real_usermod() {
             "{other} changed"
         );
     }
+}
+
+#[test]
+fn list_claim_prints_nothing() {
+    // Spec 006 FR-005, FR-012: a requested claim that is a list gives no value.
+    let (r, _) = enroll_with(
+        vec![Reply::success_subject(serde_json::json!({
+            "given_name": GIVEN, "family_name": [FAMILY], "birth_date": BIRTH
+        }))],
+        "",
+        "\n",
+    );
+    assert_eq!(
+        r,
+        Err(Denial::Claims {
+            id: ID.into(),
+            reason: "claim family_name is a list or object; request a single field instead".into()
+        })
+    );
+}
+
+#[test]
+fn unusable_query_prints_nothing_and_asks_nothing() {
+    // Spec 006 FR-006: enroll refuses the same queries login refuses, before any request.
+    let s = StandIn::start(
+        Reply::started(),
+        vec![Reply::success_with(GIVEN, FAMILY, BIRTH)],
+    );
+    let setup = Setup::new(&s.verifier_url(), "poll_interval = 1");
+    setup.write(
+        "query.json",
+        r#"{"accepted_issuer_dids":["did:x"],"verification_purpose":{},"dcql_query":{"credentials":[{"id":"login","claims":[]}]}}"#,
+    );
+    let r = enroll::run(
+        &args(&setup),
+        setup.owner(),
+        &mut Vec::new(),
+        &mut Cursor::new(b"\n".to_vec()),
+        |_, _| {},
+    );
+    assert!(
+        matches!(&r, Err(Denial::Config { file, .. }) if file.ends_with("query.json")),
+        "{r:?}"
+    );
+    assert!(s.requests().is_empty());
 }

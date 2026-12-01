@@ -1,5 +1,8 @@
 //! User Story 1 (T009): the binding check after a verified presentation, through `auth::run`
 //! against the stand-in verifier (FR-004 to FR-007, SC-004).
+//!
+//! Spec 006 User Story 3 (T017): a binding value made by pam-swiyu 0.3 is refused with its
+//! own reason (FR-009).
 
 #![allow(clippy::expect_used, reason = "test code")]
 
@@ -170,7 +173,7 @@ fn malformed_value_is_bad_binding() {
     let good = value(USER, "k1", &KEY_K1, GIVEN, FAMILY, BIRTH);
     let bad = [
         "garbage".to_string(),
-        good.replacen("swiyu1", "swiyu2", 1),
+        good.replacen("swiyu2", "swiyu3", 1),
         format!("{good}x"),
         format!("{good}.extra"),
         good.replacen(".k1.", ".k 1.", 1),
@@ -226,4 +229,49 @@ fn same_kid_with_another_key_is_mismatch() {
         o.result.clone().err(),
         Some(Denial::Mismatch { id: ID.into() })
     );
+}
+
+/// The value pam-swiyu 0.3 made for [`USER`] = ([`GIVEN`], [`FAMILY`], [`BIRTH`]) with `k1` =
+/// [`KEY_K1`]: the fixed test vector of 0.3's binding module, `swiyu1` prefix.
+const VALUE_0_3: &str = "swiyu1.k1.9oerXuesJRPAuC1V36ImYZkJfWSft8jShhPB9IuYWUk";
+
+#[test]
+fn binding_from_0_3_is_refused_as_old() {
+    // Spec 006 FR-009, US3 scenario 1: denied, and the log says why.
+    let o = login(
+        USER,
+        (GIVEN, FAMILY, BIRTH),
+        Some(&gecos_with(VALUE_0_3)),
+        None,
+    );
+    assert_eq!(o.result, Err(Denial::OldBinding { id: ID.into() }));
+    assert!(
+        o.lines
+            .iter()
+            .any(|l| l.contains("from pam-swiyu 0.3") && l.contains("enroll the account again")),
+        "{:?}",
+        o.lines
+    );
+    assert_no_personal_data(&o, VALUE_0_3);
+}
+
+#[test]
+fn any_swiyu1_value_is_old_not_malformed() {
+    // A 0.3 value is never parsed further, so even a broken one reads as the old format.
+    for v in [
+        "swiyu1.k1.x",
+        "swiyu1.unknown-key.9oerXuesJRPAuC1V36ImYZkJfWSft8jShhPB9IuYWUk",
+    ] {
+        let o = login(USER, (GIVEN, FAMILY, BIRTH), Some(&gecos_with(v)), None);
+        assert_eq!(o.result, Err(Denial::OldBinding { id: ID.into() }), "{v}");
+    }
+}
+
+#[test]
+fn enrolling_again_after_0_3_grants() {
+    // Spec 006 US3 scenario 2: the value enrollment now makes is accepted.
+    let new = value(USER, "k1", &KEY_K1, GIVEN, FAMILY, BIRTH);
+    assert!(new.starts_with("swiyu2.k1."), "{new}");
+    let o = login(USER, (GIVEN, FAMILY, BIRTH), Some(&gecos_with(&new)), None);
+    assert_eq!(o.result.map(|g| g.id), Ok(ID.to_string()));
 }

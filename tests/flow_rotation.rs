@@ -49,7 +49,7 @@ fn enrollment_uses_the_active_key() {
         |_, _| {},
     )
     .expect("enrolled");
-    assert!(value.starts_with("swiyu1.k2."), "{value}");
+    assert!(value.starts_with("swiyu2.k2."), "{value}");
     assert_eq!(
         value,
         support::value(USER, "k2", &KEY_K2, GIVEN, FAMILY, BIRTH)
