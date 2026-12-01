@@ -60,7 +60,7 @@ The query must request exactly one credential, without `credential_sets` or `cla
 
 **Changing the requested claims** changes every hash: each account must be enrolled again, and until then its login is denied as a mismatch.
 
-**Upgrading from 0.3.** Version 0.4 binds the claims the query requests and uses the new `swiyu2` format. Values made by 0.3 (`swiyu1.…`) are no longer accepted: the login is denied and the log says the binding is from pam-swiyu 0.3. Enroll every account again after the upgrade.
+**Upgrading from 0.3** (see also [CHANGELOG.md](CHANGELOG.md)). Version 0.4 binds the claims the query requests and uses the new `swiyu2` format. Values made by 0.3 (`swiyu1.…`) are no longer accepted: the login is denied and the log says the binding is from pam-swiyu 0.3. Enroll every account again after the upgrade.
 
 **Verifier setting.** The module reads the claims from `wallet_response.credential_subject_data` in the verifier's result, under the credential id the query requests. The swiyu verifier returns them by default (`ADDITIONAL_AUDIT_INFORMATION_CREDENTIAL_SUBJECT_DATA_ENABLED`); keep that on.
 
@@ -156,6 +156,7 @@ Cargo commands take `CARGO_FLAGS`, which is empty by default. CI runs `make <tar
 | `Cargo.lock` | Locked dependency versions (committed) |
 | `Makefile` | The documented commands above |
 | `clippy.toml` | Clippy settings: tests may `unwrap`, `expect` and `panic`; production code may not |
+| `CHANGELOG.md` | Release notes, with what to do when upgrading |
 | `LICENSE` | Apache License 2.0 |
 | `.gitignore` | Keeps build outputs (`target/`, `*.deb`) and local scratch files (`tmp/`) out of git |
 
