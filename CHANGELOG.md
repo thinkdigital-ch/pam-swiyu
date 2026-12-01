@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Packaging
+
+- CI publishes the package on the GitHub Release `v<version>` for each version, once every check and the install test pass on `main`. A release that already exists is never changed.
+
 ## 0.4.1
 
 ### Fixed
