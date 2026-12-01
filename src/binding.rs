@@ -88,9 +88,10 @@ pub fn normalize(claims: &Claims) -> Result<Claims, String> {
 }
 
 /// The canonical JSON of the claims (research R5): an array of `[path, value]` pairs in path
-/// order, with no whitespace. For strings, integers and true/false this is RFC 8785; any
-/// other number keeps its presented digits, such as `1.50`, with an exponent written signed
-/// (`1e2` as `1e+2`).
+/// order, with no whitespace. For strings and true/false this is RFC 8785. Numbers are not
+/// canonicalized: they keep the digits they were presented with (serde_json
+/// `arbitrary_precision`, research R6), such as `1.50` or `-0`, and an exponent is written
+/// with its sign (`1e2` as `1e+2`). The same presented number always gives the same output.
 pub fn canonical_json(claims: &Claims) -> Vec<u8> {
     // Serializing strings, numbers and booleans cannot fail; fall back to an empty input,
     // which no stored value was ever computed from, rather than panicking.

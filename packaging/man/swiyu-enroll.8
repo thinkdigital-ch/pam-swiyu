@@ -38,6 +38,11 @@ requested claims, enroll every account again. Values made by pam_swiyu 0.3 (pref
 .BR swiyu1 )
 are no longer accepted; enroll those accounts again too.
 .PP
+The binding is only as strong as the requested claims: anyone whose credential from an
+accepted issuer carries the same values matches it. Request claims that single out one
+person, accept only issuers that verify them, and enroll every account again after adding
+an issuer.
+.PP
 The QR code, the prompt and every message go to standard error, so standard output holds
 only the value. Must run as root: the configuration and the key file must be owned by root.
 .SH OPTIONS

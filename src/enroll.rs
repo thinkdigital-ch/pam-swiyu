@@ -120,7 +120,14 @@ pub fn write_gecos(
     if !auth::valid_user(user) {
         return Err("invalid username");
     }
-    Value::parse(value)?;
+    Value::parse(value).map_err(|reason| {
+        // The value is the one being written, not one read from the account.
+        if reason == binding::OLD_FORMAT {
+            "the value has the pam-swiyu 0.3 format (swiyu1); run swiyu-enroll again"
+        } else {
+            reason
+        }
+    })?;
     let accounts = std::fs::read_to_string(passwd).map_err(|_| "cannot read the account file")?;
     let prefix = format!("{user}:");
     let gecos = accounts

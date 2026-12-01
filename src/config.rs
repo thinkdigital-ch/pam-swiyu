@@ -293,7 +293,8 @@ fn is_query(v: &serde_json::Value) -> bool {
 
 /// The claim set of a query that passed [`is_query`] (spec 006 FR-006, research R2): exactly
 /// one credential with a string id, no `credential_sets` or `claim_sets`, and at least one
-/// claim, each with a path of field names, no path twice. Other claim keys (`id`, `values`)
+/// claim, each with a path of field names, no path twice and none inside another. Other claim
+/// keys (`id`, `values`)
 /// are left to the verifier.
 fn claim_set(query: &serde_json::Value) -> Result<ClaimSet, &'static str> {
     let dcql = &query["dcql_query"];
@@ -347,6 +348,11 @@ fn claim_set(query: &serde_json::Value) -> Result<ClaimSet, &'static str> {
     paths.sort();
     if paths.windows(2).any(|w| w[0] == w[1]) {
         return Err("a claim path is listed twice");
+    }
+    // Sorted, a path comes right before every path that extends it. The shorter path would
+    // name an object, which can never be bound, so every login would be denied.
+    if paths.windows(2).any(|w| w[1].starts_with(&w[0])) {
+        return Err("a claim path lies inside another requested claim path");
     }
     Ok(ClaimSet {
         credential_id: credential_id.to_string(),
@@ -901,6 +907,12 @@ mod tests {
                     r#"{"id":"login","claims":[{"path":["a","b"]},{"path":["c"]},{"path":["a","b"]}]}"#,
                 ),
                 "a claim path is listed twice",
+            ),
+            (
+                query_with(
+                    r#"{"id":"login","claims":[{"path":["address","locality"]},{"path":["given_name"]},{"path":["address"]}]}"#,
+                ),
+                "a claim path lies inside another requested claim path",
             ),
         ];
         for (query, reason) in cases {

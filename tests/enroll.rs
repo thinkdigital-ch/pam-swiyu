@@ -286,6 +286,20 @@ fn write_refuses_a_value_that_is_not_a_binding() {
 }
 
 #[test]
+fn write_names_an_old_value_and_what_to_do() {
+    // Spec 006 FR-009: a 0.3 value pasted into the write path is refused with a fix.
+    let a = Accounts::new(0);
+    assert_eq!(
+        a.write(
+            "alice",
+            "swiyu1.k1.9oerXuesJRPAuC1V36ImYZkJfWSft8jShhPB9IuYWUk"
+        ),
+        Err("the value has the pam-swiyu 0.3 format (swiyu1); run swiyu-enroll again")
+    );
+    assert_eq!(a.args(), None, "usermod must not run");
+}
+
+#[test]
 fn failing_usermod_is_an_error() {
     let a = Accounts::new(1);
     assert_eq!(a.write("alice", &a_value()), Err("usermod failed"));

@@ -56,7 +56,13 @@ and compares it with the value stored after the fourth comma of the account's ge
 
 The order of the claims in the query does not matter. Text values are normalized first (Unicode NFC, trimmed, inner spaces collapsed, lowercase), so spelling variants match. Numbers are bound exactly, with the digits presented and no rounding, and true/false values as presented. A claim that is missing, empty, a list or an object denies the login; request a single field instead, such as `["address", "locality"]`.
 
-The query must request exactly one credential, without `credential_sets` or `claim_sets`, and at least one claim. Each claim path is a list of field names (no index or wildcard), and no path may appear twice. Any other query denies every login with a configuration error.
+The query must request exactly one credential, without `credential_sets` or `claim_sets`, and at least one claim. Each claim path is a list of field names (no index or wildcard). No path may appear twice or lie inside another requested path, such as `["address"]` next to `["address", "locality"]`. Any other query denies every login with a configuration error.
+
+**Choose claims that identify one person.** The binding is only as strong as the claims it covers: anyone whose credential carries the same values can log in to the account. A query that requests only `age_over_18` or `nationality` lets every adult, or every citizen, in. Request claims that together single out one person, such as the given name, family name and birth date, or a document or personal number.
+
+**Text claims are compared loosely.** Every text claim gets the same normalization as names: case and Unicode form do not matter, leading and trailing spaces are dropped, and a run of spaces counts as one. For identifiers this means `AB123` and ` ab123 ` match, while `AB 123` and `AB123` do not. Values are not checked further: a birth date is not validated as a calendar date, because the issuer signs it.
+
+**Issuers and credential types are not part of the hash.** A binding matches any credential from an accepted issuer that carries the same claim values. Accept only issuers that verify those values before issuing, and enroll every account again when you add an issuer or change the requested credential type (`vct_values`). Never accept an issuer that lets people choose their own names or numbers.
 
 **Changing the requested claims** changes every hash: each account must be enrolled again, and until then its login is denied as a mismatch.
 

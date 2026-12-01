@@ -14,8 +14,10 @@
 
 ### Configuration
 
-- The query file must request exactly one credential with an `id`, without `credential_sets` or `claim_sets`, and at least one claim. Each claim path is a list of field names, with no index or wildcard, and no path may appear twice. Any other query denies every login with a configuration error that names the rule. The shipped `query.example.json` is valid.
+- The query file must request exactly one credential with an `id`, without `credential_sets` or `claim_sets`, and at least one claim. Each claim path is a list of field names, with no index or wildcard. No path may appear twice or lie inside another requested path. Any other query denies every login with a configuration error that names the rule. The shipped `query.example.json` is valid.
 - **Changing the requested claims** changes every hash. Each account must then be enrolled again; until then its login is denied as a mismatch.
+- **Choose claims that identify one person.** A binding matches anyone whose credential carries the same values, so a query for `age_over_18` alone lets every adult in. Text claims, identifiers included, are compared without regard to case, Unicode form, leading and trailing spaces, or the length of a run of spaces.
+- **Issuers are not part of the hash.** Enroll every account again after adding an accepted issuer or changing the credential type, and never accept an issuer that lets people choose their own claim values. See [Account binding](README.md#account-binding).
 
 ### Logging
 
