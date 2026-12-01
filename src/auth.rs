@@ -1,15 +1,16 @@
 //! One authentication attempt: start a verification, show its QR code, poll for the result,
 //! then check the presented person against the account's binding value.
 //!
-//! Access is granted only when the verifier reports a success, its claims normalize, the
-//! account's gecos field holds a well-formed binding value whose key id is in the key file,
-//! and the hash computed for this username and these claims equals the stored hash (compared
-//! in constant time, FR-007). Every other outcome is a [`Denial`]. No log line or denial
-//! holds a name, birth date, key or hash.
+//! Access is granted only when the verifier reports a success, the claims the query requests
+//! are present and normalize, the account's gecos field holds a well-formed binding value
+//! whose key id is in the key file, and the hash computed for this username and these claims
+//! equals the stored hash (compared in constant time, FR-007). Every other outcome is a
+//! [`Denial`]. No log line or denial holds a claim value, key or hash.
 
+use crate::binding::Claims;
 use crate::binding::{self, Value};
 use crate::log::{Denial, Level};
-use crate::verifier::{Claims, Client, State, parse_claims};
+use crate::verifier::{Client, State, parse_claims};
 use crate::{config, keys, qr};
 use std::path::Path;
 use std::time::Instant;
@@ -92,7 +93,7 @@ pub fn verify(
         }
         match state {
             State::Success => {
-                return match parse_claims(&body) {
+                return match parse_claims(&body, &cfg.claims) {
                     Ok(claims) => Ok((id, claims)),
                     Err(reason) => Err(Denial::Claims { id, reason }),
                 };
@@ -137,26 +138,28 @@ pub fn run(
     let keys = keys::load(&cfg.keys_file, owner)?;
     let (id, claims) = verify(&cfg, prompt, log)?;
 
-    let identity =
-        match binding::normalize(&claims.given_name, &claims.family_name, &claims.birth_date) {
-            Ok(identity) => identity,
-            Err(reason) => return Err(Denial::Claims { id, reason }),
-        };
+    let claims = match binding::normalize(&claims) {
+        Ok(claims) => claims,
+        Err(reason) => return Err(Denial::Claims { id, reason }),
+    };
     let Some(field) = gecos(user) else {
         return Err(Denial::NoUser("no such account"));
     };
     let Some(stored) = binding::gecos_value(&field) else {
         return Err(Denial::Unbound { id });
     };
-    let Ok(value) = Value::parse(stored) else {
-        return Err(Denial::BadBinding { id });
+    // FR-009: a 0.3 value is named as such and never hashed or compared.
+    let value = match Value::parse(stored) {
+        Ok(value) => value,
+        Err(binding::OLD_FORMAT) => return Err(Denial::OldBinding { id }),
+        Err(_) => return Err(Denial::BadBinding { id }),
     };
     let Some(key) = keys.get(&value.kid) else {
         return Err(Denial::UnknownKey { id, kid: value.kid });
     };
     // OpenSSL refusing the HMAC is a local fault with the key, so it is reported against
     // the key file, by key id only.
-    let mac = binding::mac(key.expose(), user, &identity).map_err(|reason| Denial::Config {
+    let mac = binding::mac(key.expose(), user, &claims).map_err(|reason| Denial::Config {
         file: cfg.keys_file.display().to_string(),
         reason: format!("key {}: {reason}", value.kid),
     })?;

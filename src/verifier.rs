@@ -4,7 +4,8 @@
 //! redirects are not followed; every answer is capped at [`MAX_BODY`] bytes. No error carries
 //! a response body or the access token.
 
-use crate::config::{Config, Secret};
+use crate::binding::{Claims, path_text};
+use crate::config::{ClaimSet, Config, Secret};
 use crate::log::Denial;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -243,31 +244,16 @@ pub fn parse_state(body: &[u8]) -> Result<State, Denial> {
     })
 }
 
-/// The claims of a verified credential (research R1), as presented. `Debug` prints `***`:
-/// they are personal data and are never logged.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Claims {
-    /// `given_name`.
-    pub given_name: String,
-    /// `family_name`.
-    pub family_name: String,
-    /// `birth_date`, not yet checked.
-    pub birth_date: String,
-}
-
-impl core::fmt::Debug for Claims {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("Claims(***)")
-    }
-}
-
-/// Reads the claims from a `SUCCESS` poll answer, at
+/// Reads the requested claims from a `SUCCESS` poll answer, at
 /// `wallet_response.credential_subject_data` (research R1). That must hold exactly one
-/// credential id whose list holds exactly one object, with `given_name`, `family_name` and
-/// `birth_date` as strings. Other claims and fields are ignored. Errors are fixed reasons.
-pub fn parse_claims(body: &[u8]) -> Result<Claims, &'static str> {
+/// credential, under the id the query requested (spec 006 R3), whose list holds exactly one
+/// object. Each path in `set` is walked through objects; a missing step, a step through a
+/// non-object, or a `null` value is "missing" (FR-005). Values come back as presented:
+/// [`crate::binding::normalize`] decides which kinds can be bound. Other claims and fields are
+/// ignored. Reasons name a claim path at most, never a value.
+pub fn parse_claims(body: &[u8], set: &ClaimSet) -> Result<Claims, String> {
     if body.len() > MAX_BODY {
-        return Err("answer larger than 64 KiB");
+        return Err("answer larger than 64 KiB".into());
     }
     let answer: serde_json::Value =
         serde_json::from_slice(body).map_err(|_| "answer is not JSON")?;
@@ -276,32 +262,37 @@ pub fn parse_claims(body: &[u8]) -> Result<Claims, &'static str> {
         .and_then(|w| w.get("credential_subject_data"))
         .and_then(serde_json::Value::as_object)
         .ok_or("no credential subject data")?;
-    let mut ids = data.values();
-    let (Some(list), None) = (ids.next(), ids.next()) else {
+    let mut ids = data.iter();
+    let (Some((id, list)), None) = (ids.next(), ids.next()) else {
         return Err(if data.is_empty() {
             "no credential"
         } else {
             "more than one credential"
-        });
+        }
+        .into());
     };
+    if *id != set.credential_id {
+        return Err("credential id does not match the query".into());
+    }
     let list = list.as_array().ok_or("credential list is not a list")?;
     let subject = match list.as_slice() {
-        [one] => one.as_object().ok_or("credential is not an object")?,
-        [] => return Err("no credential"),
-        _ => return Err("more than one credential"),
+        [one] => one,
+        [] => return Err("no credential".into()),
+        _ => return Err("more than one credential".into()),
     };
-    let claim = |name: &str, reason: &'static str| -> Result<String, &'static str> {
-        subject
-            .get(name)
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string)
-            .ok_or(reason)
-    };
-    Ok(Claims {
-        given_name: claim("given_name", "given_name missing or not a string")?,
-        family_name: claim("family_name", "family_name missing or not a string")?,
-        birth_date: claim("birth_date", "birth_date missing or not a string")?,
-    })
+    if !subject.is_object() {
+        return Err("credential is not an object".into());
+    }
+    let mut pairs = Vec::with_capacity(set.paths.len());
+    for path in &set.paths {
+        let value = path
+            .iter()
+            .try_fold(subject, |node, step| node.as_object()?.get(step))
+            .filter(|v| !v.is_null())
+            .ok_or_else(|| format!("claim {} is missing", path_text(path)))?;
+        pairs.push((path.clone(), value.clone()));
+    }
+    Ok(Claims::new(pairs))
 }
 
 #[cfg(test)]
@@ -411,17 +402,75 @@ mod tests {
         serde_json::json!({"given_name": "Zoë", "family_name": "Müller", "birth_date": "1990-04-01"})
     }
 
+    /// The claim set of the shipped example query.
+    fn default_set() -> ClaimSet {
+        set("login", &["birth_date", "family_name", "given_name"])
+    }
+
+    /// A claim set with dotted paths.
+    fn set(id: &str, paths: &[&str]) -> ClaimSet {
+        ClaimSet {
+            credential_id: id.into(),
+            paths: paths
+                .iter()
+                .map(|p| p.split('.').map(String::from).collect())
+                .collect(),
+        }
+    }
+
+    fn parse(data: serde_json::Value) -> Result<Claims, String> {
+        parse_claims(&answer(data), &default_set())
+    }
+
+    fn err(reason: &str) -> Result<Claims, String> {
+        Err(reason.to_string())
+    }
+
+    /// The claims as `[path, value]` JSON, the order and form the hash input uses.
+    fn shown(c: &Claims) -> String {
+        String::from_utf8(crate::binding::canonical_json(c)).unwrap()
+    }
+
     #[test]
     fn claims_valid() {
-        let c = parse_claims(&answer(serde_json::json!({"login": [subject()]}))).unwrap();
-        assert_eq!(c.given_name, "Zoë");
-        assert_eq!(c.family_name, "Müller");
-        assert_eq!(c.birth_date, "1990-04-01");
-        // Any DCQL id works.
-        assert!(parse_claims(&answer(serde_json::json!({"other": [subject()]}))).is_ok());
+        let c = parse(serde_json::json!({"login": [subject()]})).unwrap();
+        assert_eq!(
+            shown(&c),
+            r#"[[["birth_date"],"1990-04-01"],[["family_name"],"Müller"],[["given_name"],"Zoë"]]"#
+        );
         assert_eq!(
             parse_state(&answer(serde_json::json!({}))),
             Ok(State::Success)
+        );
+    }
+
+    #[test]
+    fn claims_by_requested_paths() {
+        // FR-001: exactly the requested claims, nested paths walked step by step; numbers,
+        // true/false and lists come back as presented (binding decides what can be bound).
+        let s = serde_json::json!({
+            "address": {"locality": "Bern", "street": "Main 1"},
+            "document_number": 12345,
+            "age_over_18": true,
+            "nationalities": ["CH"],
+            "given_name": "Zoë"
+        });
+        let c = parse_claims(
+            &answer(serde_json::json!({"cred-1": [s]})),
+            &set(
+                "cred-1",
+                &[
+                    "address.locality",
+                    "age_over_18",
+                    "document_number",
+                    "nationalities",
+                ],
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            shown(&c),
+            r#"[[["address","locality"],"Bern"],[["age_over_18"],true],[["document_number"],12345],[["nationalities"],["CH"]]]"#
         );
     }
 
@@ -430,82 +479,89 @@ mod tests {
         let mut s = subject();
         s["nationality"] = "CH".into();
         s["age_over_18"] = true.into();
-        let c = parse_claims(&answer(serde_json::json!({"login": [s]}))).unwrap();
-        assert_eq!(c.given_name, "Zoë");
+        let c = parse(serde_json::json!({"login": [s]})).unwrap();
+        assert!(!shown(&c).contains("CH"));
+    }
+
+    #[test]
+    fn claims_credential_id_must_match_the_query() {
+        // Research R3: an answer for another credential than the one requested is refused.
+        assert_eq!(
+            parse(serde_json::json!({"other": [subject()]})),
+            err("credential id does not match the query")
+        );
     }
 
     #[test]
     fn claims_missing_subject_data() {
-        let no = Err("no credential subject data");
-        assert_eq!(parse_claims(br#"{"state":"SUCCESS"}"#), no);
+        let no = err("no credential subject data");
+        let ds = default_set();
+        assert_eq!(parse_claims(br#"{"state":"SUCCESS"}"#, &ds), no);
         assert_eq!(
-            parse_claims(br#"{"state":"SUCCESS","wallet_response":{}}"#),
+            parse_claims(br#"{"state":"SUCCESS","wallet_response":{}}"#, &ds),
             no
         );
-        assert_eq!(parse_claims(&answer(serde_json::Value::Null)), no);
-        assert_eq!(parse_claims(&answer(serde_json::json!([subject()]))), no);
-        assert_eq!(
-            parse_claims(&answer(serde_json::json!({}))),
-            Err("no credential")
-        );
-        assert_eq!(parse_claims(b"not json"), Err("answer is not JSON"));
+        assert_eq!(parse(serde_json::Value::Null), no);
+        assert_eq!(parse(serde_json::json!([subject()])), no);
+        assert_eq!(parse(serde_json::json!({})), err("no credential"));
+        assert_eq!(parse_claims(b"not json", &ds), err("answer is not JSON"));
     }
 
     #[test]
     fn claims_two_ids() {
-        let data = serde_json::json!({"a": [subject()], "b": [subject()]});
-        assert_eq!(parse_claims(&answer(data)), Err("more than one credential"));
+        let data = serde_json::json!({"login": [subject()], "b": [subject()]});
+        assert_eq!(parse(data), err("more than one credential"));
     }
 
     #[test]
     fn claims_list_shapes() {
         let two = serde_json::json!({"login": [subject(), subject()]});
-        assert_eq!(parse_claims(&answer(two)), Err("more than one credential"));
+        assert_eq!(parse(two), err("more than one credential"));
         let empty = serde_json::json!({"login": []});
-        assert_eq!(parse_claims(&answer(empty)), Err("no credential"));
+        assert_eq!(parse(empty), err("no credential"));
         let bare = serde_json::json!({"login": subject()});
-        assert_eq!(
-            parse_claims(&answer(bare)),
-            Err("credential list is not a list")
-        );
+        assert_eq!(parse(bare), err("credential list is not a list"));
         let not_obj = serde_json::json!({"login": ["x"]});
-        assert_eq!(
-            parse_claims(&answer(not_obj)),
-            Err("credential is not an object")
-        );
+        assert_eq!(parse(not_obj), err("credential is not an object"));
     }
 
     #[test]
-    fn claims_missing_or_not_string() {
-        for (name, reason) in [
-            ("given_name", "given_name missing or not a string"),
-            ("family_name", "family_name missing or not a string"),
-            ("birth_date", "birth_date missing or not a string"),
-        ] {
+    fn claims_missing_or_null() {
+        // FR-005: a missing or null claim is unusable; the reason names the path, never a value.
+        for name in ["given_name", "family_name", "birth_date"] {
+            let reason = format!("claim {name} is missing");
             let mut s = subject();
             s.as_object_mut().unwrap().remove(name);
             assert_eq!(
-                parse_claims(&answer(serde_json::json!({"login": [s]}))),
-                Err(reason)
+                parse(serde_json::json!({"login": [s]})),
+                Err(reason.clone())
             );
-            for bad in [
-                serde_json::json!(5),
-                serde_json::json!(null),
-                serde_json::json!(["x"]),
-            ] {
-                let mut s = subject();
-                s[name] = bad;
-                assert_eq!(
-                    parse_claims(&answer(serde_json::json!({"login": [s]}))),
-                    Err(reason)
-                );
-            }
+            let mut s = subject();
+            s[name] = serde_json::Value::Null;
+            assert_eq!(parse(serde_json::json!({"login": [s]})), Err(reason));
+        }
+    }
+
+    #[test]
+    fn claims_nested_path_through_a_non_object_is_missing() {
+        let ls = set("login", &["address.locality"]);
+        for address in [
+            serde_json::json!("Main 1, Bern"),
+            serde_json::json!(["Bern"]),
+            serde_json::json!({}),
+            serde_json::json!(null),
+        ] {
+            let s = serde_json::json!({"address": address});
+            assert_eq!(
+                parse_claims(&answer(serde_json::json!({"login": [s]})), &ls),
+                err("claim address.locality is missing")
+            );
         }
     }
 
     #[test]
     fn claims_debug_is_redacted() {
-        let c = parse_claims(&answer(serde_json::json!({"login": [subject()]}))).unwrap();
+        let c = parse(serde_json::json!({"login": [subject()]})).unwrap();
         assert_eq!(format!("{c:?}"), "Claims(***)");
     }
 
@@ -514,8 +570,8 @@ mod tests {
         let pad = "x".repeat(MAX_BODY);
         let body = format!(r#"{{"state":"SUCCESS","pad":"{pad}"}}"#);
         assert_eq!(
-            parse_claims(body.as_bytes()),
-            Err("answer larger than 64 KiB")
+            parse_claims(body.as_bytes(), &default_set()),
+            err("answer larger than 64 KiB")
         );
     }
 }

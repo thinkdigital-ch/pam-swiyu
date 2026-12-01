@@ -3,6 +3,8 @@
 //!
 //! Feature 003 (T011): `binding_source` and `keys_file`, and the checks on the key file
 //! (FR-001, FR-008, FR-012).
+//!
+//! Feature 006 (T015): queries whose claim set cannot be bound (FR-006, SC-004).
 
 #![allow(clippy::expect_used, reason = "test code")]
 
@@ -256,4 +258,60 @@ fn unparsable_key_file_denies_before_any_request() {
         setup.write("keys.toml", "active = \"k1\"\n[keys]\nk1 = \"short\"\n");
     });
     assert_config_denial(&o, "bad key");
+}
+
+// --- Feature 006: the claim set the query requests -------------------------------------------
+
+#[test]
+fn unusable_claim_sets_deny_before_any_request() {
+    // Spec 006 FR-006, SC-004: each query denies every login with a reason naming the query
+    // file, before the verifier is asked anything.
+    let base =
+        r#"{"accepted_issuer_dids":["did:x"],"verification_purpose":{"scope":"s"},"dcql_query":"#;
+    let one = r#"{"id":"login","claims":[{"path":["given_name"]}]}"#;
+    for (what, dcql) in [
+        (
+            "no claims",
+            r#"{"credentials":[{"id":"login","claims":[]}]}"#.to_string(),
+        ),
+        (
+            "duplicate path",
+            r#"{"credentials":[{"id":"login","claims":[{"path":["a"]},{"path":["a"]}]}]}"#
+                .to_string(),
+        ),
+        (
+            "two credentials",
+            format!(r#"{{"credentials":[{one},{one}]}}"#),
+        ),
+        (
+            "claim_sets",
+            r#"{"credentials":[{"id":"login","claims":[{"path":["a"]}],"claim_sets":[["a"]]}]}"#
+                .to_string(),
+        ),
+        (
+            "credential_sets",
+            format!(r#"{{"credentials":[{one}],"credential_sets":[{{"options":[["login"]]}}]}}"#),
+        ),
+        (
+            "index step",
+            r#"{"credentials":[{"id":"login","claims":[{"path":["nationalities",0]}]}]}"#
+                .to_string(),
+        ),
+    ] {
+        let o = outcome_with("/management", "", |setup| {
+            setup.write("query.json", &format!("{base}{dcql}}}"));
+        });
+        assert_config_denial(&o, what);
+        match &o.result {
+            Err(Denial::Config { file, .. }) => assert!(file.ends_with("query.json"), "{what}"),
+            other => panic!("{what}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn shipped_default_query_still_grants() {
+    // QUERY requests the same three claims as config/query.example.json.
+    let o = outcome_with("/management", "", |setup| setup.write("query.json", QUERY));
+    assert_eq!(o.result.as_ref().map(|g| g.id.as_str()), Ok(ID));
 }

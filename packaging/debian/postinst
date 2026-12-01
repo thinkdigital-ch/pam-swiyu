@@ -22,7 +22,7 @@ if [ "$1" = "configure" ] && [ ! -e "$KEYS" ] && [ ! -L "$KEYS" ]; then
     cat >"$tmp" <<EOF
 # Account binding keys for pam_swiyu (generated at installation).
 #
-# Each enrolled account stores swiyu1.<key id>.<hash>; the hash is made with the key named
+# Each enrolled account stores swiyu2.<key id>.<hash>; the hash is made with the key named
 # there. New enrollments use the "active" key. Keep every key that a stored binding still
 # names. Deleting this file, or a key in it, makes those bindings fail: every such account
 # must then be enrolled again with swiyu-enroll.

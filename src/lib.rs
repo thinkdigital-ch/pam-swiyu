@@ -4,8 +4,8 @@
 //! credentials issued through swiyu, including ones an organisation issues itself.
 //!
 //! Authentication starts a verification at a swiyu verifier, shows its link as a QR code and
-//! polls for the result. A verified presentation grants access only when its given name, family
-//! name and birth date match the binding stored for the account (see [`binding`]); every other
+//! polls for the result. A verified presentation grants access only when the claims the query
+//! requests match the binding stored for the account (see [`binding`]); every other
 //! outcome, and every other PAM entry point, denies. Neither the module nor its package ever
 //! edits `/etc/pam.d/`; turning the module on is a deliberate, manual step by the administrator.
 

@@ -22,6 +22,13 @@ pub const DEFAULT_KEYS_FILE: &str = "/etc/security/swiyu-keys.toml";
 /// Largest accepted size of each file: config, trust anchor, query.
 pub const MAX_FILE: u64 = 64 * 1024;
 
+/// Longest accepted step of a claim path, in characters (spec 006 research R2).
+pub const MAX_STEP: usize = 64;
+
+/// Why a claim path step is refused: a step must name a field (FR-006).
+const STEP_REASON: &str = "a claim path step must be a name of 1 to 64 characters without \
+                           control characters (no index or wildcard)";
+
 /// QR error correction level (`qr_ecc`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -78,6 +85,16 @@ impl core::fmt::Debug for Secret {
     }
 }
 
+/// The claims the query requests (spec 006 FR-001): the input to the binding hash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimSet {
+    /// The DCQL id of the query's single credential; the verifier's answer must use it.
+    pub credential_id: String,
+    /// The requested claim paths, sorted, without duplicates. Every step is a field name of
+    /// 1 to [`MAX_STEP`] characters with no control characters, so a path is safe to log.
+    pub paths: Vec<Vec<String>>,
+}
+
 /// A loaded and validated configuration.
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -89,6 +106,8 @@ pub struct Config {
     pub trust_anchor: Vec<u8>,
     /// Content of the query file: the JSON body sent to start a verification.
     pub query: Vec<u8>,
+    /// The claims the query requests.
+    pub claims: ClaimSet,
     /// Overall time limit, from the start of the verification.
     pub timeout: Duration,
     /// Pause between two polls.
@@ -226,19 +245,24 @@ impl Raw {
             return Err(invalid(&self.trust_anchor, "no PEM certificate found"));
         }
         let query = read_absolute(path, "query_file", &self.query_file, owner)?;
-        let json: Result<serde_json::Value, _> = serde_json::from_slice(&query);
-        if !json.is_ok_and(|v| is_query(&v)) {
-            return Err(invalid(
-                &self.query_file,
-                "must be a JSON object with an object dcql_query, a non-empty \
-                 accepted_issuer_dids list of strings and an object verification_purpose",
-            ));
-        }
+        let json = serde_json::from_slice::<serde_json::Value>(&query)
+            .ok()
+            .filter(is_query)
+            .ok_or_else(|| {
+                invalid(
+                    &self.query_file,
+                    "must be a JSON object with an object dcql_query, a non-empty \
+                     accepted_issuer_dids list of strings and an object verification_purpose",
+                )
+            })?;
+        // FR-004: login and enroll both load the claim set here, so they cannot disagree.
+        let claims = claim_set(&json).map_err(|reason| invalid(&self.query_file, reason))?;
         Ok(Config {
             verifier_url,
             access_token,
             trust_anchor,
             query,
+            claims,
             timeout: Duration::from_secs(self.timeout),
             poll_interval: Duration::from_secs(self.poll_interval),
             debug: self.debug,
@@ -265,6 +289,75 @@ fn is_query(v: &serde_json::Value) -> bool {
             .is_some_and(serde_json::Value::is_object)
         && issuers
             .is_some_and(|list| !list.is_empty() && list.iter().all(serde_json::Value::is_string))
+}
+
+/// The claim set of a query that passed [`is_query`] (spec 006 FR-006, research R2): exactly
+/// one credential with a string id, no `credential_sets` or `claim_sets`, and at least one
+/// claim, each with a path of field names, no path twice and none inside another. Other claim
+/// keys (`id`, `values`)
+/// are left to the verifier.
+fn claim_set(query: &serde_json::Value) -> Result<ClaimSet, &'static str> {
+    let dcql = &query["dcql_query"];
+    if dcql.get("credential_sets").is_some() {
+        return Err("dcql_query must not use credential_sets");
+    }
+    let credential = match dcql
+        .get("credentials")
+        .and_then(serde_json::Value::as_array)
+    {
+        Some(list) if list.len() == 1 => &list[0],
+        _ => return Err("dcql_query must request exactly one credential"),
+    };
+    let credential = credential
+        .as_object()
+        .ok_or("the credential must be an object")?;
+    let credential_id = credential
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or("the credential needs a non-empty string id")?;
+    if credential.contains_key("claim_sets") {
+        return Err("the credential must not use claim_sets");
+    }
+    let claims = credential
+        .get("claims")
+        .and_then(serde_json::Value::as_array)
+        .filter(|claims| !claims.is_empty())
+        .ok_or("the credential must request at least one claim")?;
+    let mut paths = Vec::with_capacity(claims.len());
+    for claim in claims {
+        let steps = claim
+            .get("path")
+            .and_then(serde_json::Value::as_array)
+            .filter(|steps| !steps.is_empty())
+            .ok_or("each claim needs a non-empty path list")?;
+        let path = steps
+            .iter()
+            .map(|step| {
+                step.as_str()
+                    .filter(|s| {
+                        (1..=MAX_STEP).contains(&s.chars().count())
+                            && !s.chars().any(char::is_control)
+                    })
+                    .map(str::to_string)
+                    .ok_or(STEP_REASON)
+            })
+            .collect::<Result<Vec<String>, _>>()?;
+        paths.push(path);
+    }
+    paths.sort();
+    if paths.windows(2).any(|w| w[0] == w[1]) {
+        return Err("a claim path is listed twice");
+    }
+    // Sorted, a path comes right before every path that extends it. The shorter path would
+    // name an object, which can never be bound, so every login would be denied.
+    if paths.windows(2).any(|w| w[1].starts_with(&w[0])) {
+        return Err("a claim path lies inside another requested claim path");
+    }
+    Ok(ClaimSet {
+        credential_id: credential_id.to_string(),
+        paths,
+    })
 }
 
 /// `https://host[/path]` without user info, query, fragment, whitespace or control characters, and
@@ -334,7 +427,21 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    const QUERY: &str = r#"{"dcql_query":{"credentials":[]},"accepted_issuer_dids":["did:x"],"verification_purpose":{"scope":"s"}}"#;
+    const QUERY: &str = r#"{"dcql_query":{"credentials":[{"id":"login","claims":[{"path":["given_name"]}]}]},"accepted_issuer_dids":["did:x"],"verification_purpose":{"scope":"s"}}"#;
+
+    /// A query file whose single credential is `credential`.
+    fn query_with(credential: &str) -> String {
+        format!(
+            r#"{{"dcql_query":{{"credentials":[{credential}]}},"accepted_issuer_dids":["did:x"],"verification_purpose":{{"scope":"s"}}}}"#
+        )
+    }
+
+    fn strings(paths: &[&[&str]]) -> Vec<Vec<String>> {
+        paths
+            .iter()
+            .map(|p| p.iter().map(|s| s.to_string()).collect())
+            .collect()
+    }
     const PEM: &str = include_str!("../tests/fixtures/test-only/ca.pem");
 
     /// A temp dir with a valid trust anchor and query file, all mode 0600.
@@ -680,6 +787,153 @@ mod tests {
         d.file(
             "query.json",
             include_str!("../config/query.example.json"),
+            0o600,
+        );
+        let c = d.load("").unwrap();
+        assert_eq!(c.claims.credential_id, "login");
+        assert_eq!(
+            c.claims.paths,
+            strings(&[&["birth_date"], &["family_name"], &["given_name"]])
+        );
+    }
+
+    #[test]
+    fn claim_set_is_sorted_and_nested_paths_kept() {
+        // FR-001, FR-003: the claim set is exactly what the query requests, in one order.
+        let d = Dir::new();
+        d.file(
+            "query.json",
+            &query_with(
+                r#"{"id":"cred-1","format":"dc+sd-jwt","claims":[
+                    {"path":["given_name"]},
+                    {"id":"loc","path":["address","locality"],"values":["Bern"]},
+                    {"path":["document_number"]}]}"#,
+            ),
+            0o600,
+        );
+        let c = d.load("").unwrap();
+        assert_eq!(c.claims.credential_id, "cred-1");
+        assert_eq!(
+            c.claims.paths,
+            strings(&[
+                &["address", "locality"],
+                &["document_number"],
+                &["given_name"]
+            ])
+        );
+    }
+
+    #[test]
+    fn unusable_claim_sets_are_rejected() {
+        // FR-006: each rule has its own reason, and the denial names the query file.
+        let one = r#"{"id":"login","claims":[{"path":["given_name"]}]}"#;
+        let long = "x".repeat(MAX_STEP + 1);
+        let cases: Vec<(String, &str)> = vec![
+            (
+                r#"{"dcql_query":{"credentials":[]},"accepted_issuer_dids":["did:x"],"verification_purpose":{}}"#.into(),
+                "dcql_query must request exactly one credential",
+            ),
+            (
+                format!(r#"{{"dcql_query":{{"credentials":[{one},{one}]}},"accepted_issuer_dids":["did:x"],"verification_purpose":{{}}}}"#),
+                "dcql_query must request exactly one credential",
+            ),
+            (
+                r#"{"dcql_query":{},"accepted_issuer_dids":["did:x"],"verification_purpose":{}}"#.into(),
+                "dcql_query must request exactly one credential",
+            ),
+            (
+                format!(r#"{{"dcql_query":{{"credentials":[{one}],"credential_sets":[]}},"accepted_issuer_dids":["did:x"],"verification_purpose":{{}}}}"#),
+                "dcql_query must not use credential_sets",
+            ),
+            (query_with(r#""login""#), "the credential must be an object"),
+            (
+                query_with(r#"{"claims":[{"path":["a"]}]}"#),
+                "the credential needs a non-empty string id",
+            ),
+            (
+                query_with(r#"{"id":"","claims":[{"path":["a"]}]}"#),
+                "the credential needs a non-empty string id",
+            ),
+            (
+                query_with(r#"{"id":"login","claims":[{"path":["a"]}],"claim_sets":[["a"]]}"#),
+                "the credential must not use claim_sets",
+            ),
+            (
+                query_with(r#"{"id":"login"}"#),
+                "the credential must request at least one claim",
+            ),
+            (
+                query_with(r#"{"id":"login","claims":[]}"#),
+                "the credential must request at least one claim",
+            ),
+            (
+                query_with(r#"{"id":"login","claims":["a"]}"#),
+                "each claim needs a non-empty path list",
+            ),
+            (
+                query_with(r#"{"id":"login","claims":[{"id":"a"}]}"#),
+                "each claim needs a non-empty path list",
+            ),
+            (
+                query_with(r#"{"id":"login","claims":[{"path":"a"}]}"#),
+                "each claim needs a non-empty path list",
+            ),
+            (
+                query_with(r#"{"id":"login","claims":[{"path":[]}]}"#),
+                "each claim needs a non-empty path list",
+            ),
+            (
+                query_with(r#"{"id":"login","claims":[{"path":["nationalities",0]}]}"#),
+                STEP_REASON,
+            ),
+            (
+                query_with(r#"{"id":"login","claims":[{"path":["nationalities",null]}]}"#),
+                STEP_REASON,
+            ),
+            (
+                query_with(r#"{"id":"login","claims":[{"path":[""]}]}"#),
+                STEP_REASON,
+            ),
+            (
+                query_with(r#"{"id":"login","claims":[{"path":["a\u0001b"]}]}"#),
+                STEP_REASON,
+            ),
+            (
+                query_with(&format!(r#"{{"id":"login","claims":[{{"path":["{long}"]}}]}}"#)),
+                STEP_REASON,
+            ),
+            (
+                query_with(
+                    r#"{"id":"login","claims":[{"path":["a","b"]},{"path":["c"]},{"path":["a","b"]}]}"#,
+                ),
+                "a claim path is listed twice",
+            ),
+            (
+                query_with(
+                    r#"{"id":"login","claims":[{"path":["address","locality"]},{"path":["given_name"]},{"path":["address"]}]}"#,
+                ),
+                "a claim path lies inside another requested claim path",
+            ),
+        ];
+        for (query, reason) in cases {
+            let d = Dir::new();
+            d.file("query.json", &query, 0o600);
+            match d.load("") {
+                Err(Denial::Config { file, reason: r }) => {
+                    assert!(file.ends_with("query.json"), "{file}");
+                    assert_eq!(r, reason, "{query}");
+                }
+                other => panic!("{query}: {other:?}"),
+            }
+        }
+        // The longest accepted step.
+        let d = Dir::new();
+        let ok = "x".repeat(MAX_STEP);
+        d.file(
+            "query.json",
+            &query_with(&format!(
+                r#"{{"id":"login","claims":[{{"path":["{ok}"]}}]}}"#
+            )),
             0o600,
         );
         assert!(d.load("").is_ok());

@@ -39,8 +39,9 @@ impl Level {
 ///
 /// Values inside are built by this module from checked input only: file paths from the
 /// root-owned configuration, fixed reason texts, and verification ids the verifier module
-/// validated, and key ids the binding module validated. Never the access token, a response
-/// body, presentation data, a name, a birth date, a key or a hash (FR-015, SC-004).
+/// validated, key ids the binding module validated, and claim paths from the validated
+/// query. Never the access token, a response body, a claim value, a key or a hash (FR-015,
+/// SC-004).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Denial {
     /// A configuration, trust anchor or query file is missing or invalid.
@@ -86,8 +87,9 @@ pub enum Denial {
     Claims {
         /// The verification id.
         id: String,
-        /// What is wrong with the claims, as a fixed text without claim values.
-        reason: &'static str,
+        /// What is wrong with the claims. May name a claim path from the validated query,
+        /// never a claim value (spec 006 FR-010).
+        reason: String,
     },
     /// The presentation was verified, but the account has no binding value (FR-006).
     Unbound {
@@ -111,6 +113,12 @@ pub enum Denial {
         /// The verification id.
         id: String,
     },
+    /// The account's binding value was made by pam-swiyu 0.3 and is no longer accepted
+    /// (spec 006 FR-009).
+    OldBinding {
+        /// The verification id.
+        id: String,
+    },
 }
 
 impl Denial {
@@ -125,6 +133,7 @@ impl Denial {
             | Denial::NoUser(_)
             | Denial::Claims { .. }
             | Denial::BadBinding { .. }
+            | Denial::OldBinding { .. }
             | Denial::UnknownKey { .. } => Level::Error,
             Denial::Rejected { .. } | Denial::Timeout { .. } | Denial::Mismatch { .. } => {
                 Level::Warning
@@ -164,6 +173,10 @@ impl Denial {
             ),
             Denial::Mismatch { id } => format!(
                 "verification {id}: the presented person does not match the account binding: access denied"
+            ),
+            Denial::OldBinding { id } => format!(
+                "verification {id} succeeded, but the account binding is from pam-swiyu 0.3: \
+                 enroll the account again: access denied"
             ),
         };
         sanitize(&text)
@@ -241,7 +254,7 @@ mod tests {
             Denial::NoUser("PAM user is missing"),
             Denial::Claims {
                 id: "abc".into(),
-                reason: "birth_date is not a valid date",
+                reason: "claim address.locality is missing".into(),
             },
             Denial::BadBinding { id: "abc".into() },
             Denial::UnknownKey {
@@ -249,6 +262,7 @@ mod tests {
                 kid: "k9".into(),
             },
             Denial::Mismatch { id: "abc".into() },
+            Denial::OldBinding { id: "abc".into() },
         ]
     }
 
@@ -260,7 +274,7 @@ mod tests {
             levels,
             [
                 Error, Error, Error, Error, Error, Warning, Warning, Notice, Error, Error, Error,
-                Error, Warning
+                Error, Warning, Error
             ]
         );
     }
@@ -286,10 +300,16 @@ mod tests {
         assert!(msgs[6].contains("abc") && msgs[6].contains("120"));
         assert!(msgs[7].contains("abc") && msgs[7].contains("binding"));
         assert!(msgs[8].contains("PAM user is missing"));
-        assert!(msgs[9].contains("abc") && msgs[9].contains("birth_date"));
+        assert!(msgs[9].contains("abc") && msgs[9].contains("address.locality"));
         assert!(msgs[10].contains("abc") && msgs[10].contains("malformed"));
         assert!(msgs[11].contains("abc") && msgs[11].contains("k9"));
         assert!(msgs[12].contains("abc") && msgs[12].contains("does not match"));
+        // FR-009: the old format is named, with what to do about it.
+        assert_eq!(
+            msgs[13],
+            "verification abc succeeded, but the account binding is from pam-swiyu 0.3: \
+             enroll the account again: access denied"
+        );
         for m in &msgs[7..] {
             assert!(m.contains("denied"), "{m}");
         }
@@ -305,12 +325,13 @@ mod tests {
     fn no_message_holds_personal_data_or_secrets() {
         // SC-004: no variant has a field for a name, birth date, key or hash. The values below
         // stand for what a login handles; none of them can reach a message.
-        const PERSONAL: [&str; 6] = [
+        const PERSONAL: [&str; 7] = [
             "Zoë",
             "Müller",
             "1990-04-01",
             "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
             "swiyu1.k1.",
+            "swiyu2.k1.",
             "s3cr3t-T0KEN",
         ];
         let mut msgs: Vec<String> = all().iter().map(Denial::message).collect();
