@@ -1,5 +1,7 @@
 # CI gate. Every job runs on GitHub-hosted runners. The build runs in an Ubuntu 26.04 container with Ubuntu's own
 # Rust packages (1.93, the MSRV), started with `docker run` and driven with `docker exec`.
+# On a push to main, once every job passes, the `release` job publishes the smoke-tested .deb on the GitHub
+# Release `v<version>`, unless that release already exists.
 name: CI
 
 on:
@@ -11,8 +13,10 @@ on:
 permissions:
   contents: read
 
+# A pull request cancels its own older runs. Each push to main gets a group of its own, so every pushed commit is
+# built and tested and no run is cancelled halfway through publishing a release.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 env:
@@ -98,3 +102,58 @@ jobs:
           fi
           docker run --rm -v "$PWD":/src:ro -w /src "$UBUNTU_IMAGE" \
             bash packaging/tests/install-smoke.sh "${debs[0]}"
+
+  release:
+    name: Publish release
+    needs: [workflow-lint, check, install]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: libpam-swiyu-deb
+          path: dist
+
+      # A published release never changes: a push that keeps the version leaves it alone. An existing tag is
+      # reused as it is; a missing one is created on the pushed commit.
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          debs=(dist/*.deb)
+          if [ "${#debs[@]}" -ne 1 ]; then
+            echo "expected exactly one .deb in dist/, found ${#debs[@]}" >&2
+            exit 1
+          fi
+          deb=${debs[0]}
+          version=$(dpkg-deb -f "$deb" Version)
+          tag="v$version"
+          # "published", "draft", or "none" when the release is missing or the lookup fails.
+          state() {
+            gh release view "$tag" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null || echo none
+          }
+          case $(state) in
+            published) echo "Release $tag already exists; leaving it unchanged."; exit 0 ;;
+            draft) echo "A draft release $tag exists, probably from a failed upload. Delete or publish it, then re-run." >&2; exit 1 ;;
+          esac
+          notes=$(mktemp)
+          awk -v v="$version" '$0=="## "v{f=1;next} f&&/^## /{exit} f' CHANGELOG.md > "$notes"
+          if ! grep -q '[^[:space:]]' "$notes"; then
+            echo "See CHANGELOG.md." > "$notes"
+          fi
+          if ! gh release create "$tag" "$deb" --title "$tag" --target "$GITHUB_SHA" --notes-file "$notes"; then
+            # A run for another commit with the same version may have published it first.
+            if [ "$(state)" = published ]; then
+              echo "Release $tag was published by another run; leaving it unchanged."
+              exit 0
+            fi
+            exit 1
+          fi

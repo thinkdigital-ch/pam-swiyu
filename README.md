@@ -116,6 +116,8 @@ Log messages never contain the access token, a key, a binding hash or a value fr
 
 Ubuntu 26.04 LTS on `amd64` only. Older Ubuntu releases, other architectures and other distributions are not supported.
 
+The package for each version, `libpam-swiyu_<version>_amd64.deb`, is attached to the GitHub Release `v<version>`.
+
 ## Prerequisites
 
 On Ubuntu 26.04:
@@ -168,7 +170,7 @@ Cargo commands take `CARGO_FLAGS`, which is empty by default. CI runs `make <tar
 
 ## Versioning
 
-The project uses semantic versioning (`MAJOR.MINOR.PATCH`). The version is set in exactly one place, `version` in `Cargo.toml`. The package version, the package file name and the version the module reports (`pam_swiyu_version()`) all come from it. To release, change that one line and run `make deb`.
+The project uses semantic versioning (`MAJOR.MINOR.PATCH`). The version is set in exactly one place, `version` in `Cargo.toml`. The package version, the package file name and the version the module reports (`pam_swiyu_version()`) all come from it. To release, change that one line and merge to `main`. When CI passes, it publishes the package it built and smoke-tested on the GitHub Release `v<version>`, with that version's CHANGELOG section as notes. It reuses an existing `v<version>` tag and never changes a release that already exists, so a push that keeps the version publishes nothing.
 
 ## License
 
