@@ -126,7 +126,7 @@ sudo apt-get install -y rustc cargo rustfmt rust-clippy build-essential libpam0g
 make tools      # installs the pinned cargo-deb, needed only for `make deb`
 ```
 
-- **Rust**: the minimum supported version is 1.93, the `rustc` that Ubuntu 26.04 ships. Ubuntu's own packages are the reference toolchain; rustup works too. An older toolchain stops the build with `pam_swiyu@0.4.0 requires rustc 1.93`.
+- **Rust**: the minimum supported version is 1.93, the `rustc` that Ubuntu 26.04 ships. Ubuntu's own packages are the reference toolchain; rustup works too. An older toolchain stops the build with `pam_swiyu@0.4.1 requires rustc 1.93`.
 - **`libpam0g-dev`**: the module logs through `pam_syslog` and talks to the login program through the PAM conversation, so it links against the system PAM library.
 - **`pkg-config`** and **`libssl-dev`**: HTTPS to the verifier uses the system OpenSSL, so Ubuntu's security updates cover it. The package depends on `libssl3t64`.
 - **`cargo-deb`** and **`lintian`**: needed only to build and check the `.deb`. `make tools` installs the `cargo-deb` version pinned in the `Makefile` (`CARGO_DEB_VERSION`); add `~/.cargo/bin` to your `PATH`.

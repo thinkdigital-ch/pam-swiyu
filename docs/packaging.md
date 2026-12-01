@@ -53,7 +53,7 @@ On `configure`, `postinst` creates `/etc/security/swiyu-keys.toml` with one rand
 
 ```bash
 docker run --rm -v "$PWD:/src:ro" -w /src ubuntu:26.04 \
-  bash packaging/tests/install-smoke.sh target/debian/libpam-swiyu_0.4.0_amd64.deb
+  bash packaging/tests/install-smoke.sh target/debian/libpam-swiyu_0.4.1_amd64.deb
 ```
 
 CI runs the same script in a fresh `ubuntu:26.04` container for every pull request.

@@ -464,6 +464,28 @@ impl Setup {
         fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).expect("chmod");
     }
 
+    /// Writes the executable script `name` in the dir with mode 0700.
+    ///
+    /// A child `sh` writes it, so this process never holds a writable descriptor to the file.
+    /// Otherwise another test thread that forks while the descriptor is open would keep a copy
+    /// until its exec, and running the script in that window fails with ETXTBSY.
+    pub fn write_script(&self, name: &str, content: &str) {
+        let p = self.path(name);
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "umask 077 && cat > \"$1\" && chmod 700 \"$1\"", "sh"])
+            .arg(&p)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn sh");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(content.as_bytes())
+            .expect("write script");
+        assert!(child.wait().expect("wait sh").success(), "write {name}");
+    }
+
     /// A path inside the dir.
     pub fn path(&self, name: &str) -> PathBuf {
         self.dir.join(name)
