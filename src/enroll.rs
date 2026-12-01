@@ -89,15 +89,14 @@ pub fn run(
         shown.is_ok() && input.read_line(&mut line).is_ok_and(|n| n > 0)
     };
     let (id, claims) = auth::verify(&cfg, prompt, log)?;
-    let identity = binding::normalize(&claims.given_name, &claims.family_name, &claims.birth_date)
-        .map_err(|reason| Denial::Claims {
-            id: id.clone(),
-            reason,
-        })?;
+    let claims = binding::normalize(&claims).map_err(|reason| Denial::Claims {
+        id: id.clone(),
+        reason,
+    })?;
     let (kid, key) = keys.active();
     // As in auth::run: OpenSSL refusing the HMAC is a fault with the key, not the claims.
     let hash =
-        binding::mac(key.expose(), &args.user, &identity).map_err(|reason| Denial::Config {
+        binding::mac(key.expose(), &args.user, &claims).map_err(|reason| Denial::Config {
             file: cfg.keys_file.display().to_string(),
             reason: format!("key {kid}: {reason}"),
         })?;
@@ -121,7 +120,14 @@ pub fn write_gecos(
     if !auth::valid_user(user) {
         return Err("invalid username");
     }
-    Value::parse(value)?;
+    Value::parse(value).map_err(|reason| {
+        // The value is the one being written, not one read from the account.
+        if reason == binding::OLD_FORMAT {
+            "the value has the pam-swiyu 0.3 format (swiyu1); run swiyu-enroll again"
+        } else {
+            reason
+        }
+    })?;
     let accounts = std::fs::read_to_string(passwd).map_err(|_| "cannot read the account file")?;
     let prefix = format!("{user}:");
     let gecos = accounts

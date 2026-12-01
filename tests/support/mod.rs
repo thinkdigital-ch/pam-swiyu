@@ -155,14 +155,30 @@ pub const FAMILY: &str = "Müller-Lüdenscheidt";
 /// The presented birth date.
 pub const BIRTH: &str = "1990-04-01";
 
-/// A query file shaped like the shipped example.
+/// A query file shaped like the shipped example: credential `login`, requesting the given
+/// name, family name and birth date.
 pub const QUERY: &str = r#"{
   "accepted_issuer_dids": ["did:webvh:example"],
   "dcql_query": {"credentials": [{"id": "login", "format": "dc+sd-jwt",
     "meta": {"vct_values": ["urn:vct:ch.admin.bcs.betaid"]},
-    "claims": [{"path": ["given_name"]}]}]},
+    "claims": [{"path": ["given_name"]}, {"path": ["family_name"]}, {"path": ["birth_date"]}]}]},
   "verification_purpose": {"scope": "example.login.v1", "purpose_name": {"default": "Server login"}}
 }"#;
+
+/// A query file like [`QUERY`] whose credential `login` requests `paths`, dotted for nesting
+/// (`address.locality`), in the order given.
+pub fn query_for(paths: &[&str]) -> String {
+    let claims: Vec<serde_json::Value> = paths
+        .iter()
+        .map(|p| serde_json::json!({"path": p.split('.').collect::<Vec<_>>()}))
+        .collect();
+    serde_json::json!({
+        "accepted_issuer_dids": ["did:webvh:example"],
+        "dcql_query": {"credentials": [{"id": "login", "format": "dc+sd-jwt", "claims": claims}]},
+        "verification_purpose": {"scope": "example.login.v1"}
+    })
+    .to_string()
+}
 
 /// One HTTP answer of the stand-in.
 #[derive(Clone, Debug)]
@@ -197,18 +213,18 @@ impl Reply {
     /// A `SUCCESS` poll answer whose `wallet_response.credential_subject_data` holds one
     /// credential (DCQL id `login`) with these claims, like the real verifier's (R1).
     pub fn success_with(given: &str, family: &str, birth_date: &str) -> Self {
+        Reply::success_subject(serde_json::json!({
+            "given_name": given,
+            "family_name": family,
+            "birth_date": birth_date,
+        }))
+    }
+    /// A `SUCCESS` poll answer whose credential `login` holds the claim object `subject`.
+    pub fn success_subject(subject: serde_json::Value) -> Self {
         let body = serde_json::json!({
             "id": ID,
             "state": "SUCCESS",
-            "wallet_response": {
-                "credential_subject_data": {
-                    "login": [{
-                        "given_name": given,
-                        "family_name": family,
-                        "birth_date": birth_date,
-                    }]
-                }
-            }
+            "wallet_response": {"credential_subject_data": {"login": [subject]}}
         });
         Reply::json(200, &body.to_string())
     }
@@ -470,8 +486,8 @@ impl Drop for Setup {
     }
 }
 
-/// The binding value an administrator stores for `user`, made through the public
-/// `pam_swiyu::binding` API with key `kid` = `key`.
+/// The binding value an administrator stores for `user` under [`QUERY`] (given name, family
+/// name, birth date), made through the public `pam_swiyu::binding` API with key `kid` = `key`.
 pub fn value(
     user: &str,
     kid: &str,
@@ -480,8 +496,34 @@ pub fn value(
     family: &str,
     birth: &str,
 ) -> String {
-    let id = pam_swiyu::binding::normalize(given, family, birth).expect("valid claims");
-    let hash = pam_swiyu::binding::mac(key, user, &id).expect("hmac");
+    value_of(
+        user,
+        kid,
+        key,
+        &[
+            ("given_name", serde_json::json!(given)),
+            ("family_name", serde_json::json!(family)),
+            ("birth_date", serde_json::json!(birth)),
+        ],
+    )
+}
+
+/// The binding value for `user` over the claims `pairs` (dotted path, presented value), made
+/// through the public `pam_swiyu::binding` API with key `kid` = `key`.
+pub fn value_of(
+    user: &str,
+    kid: &str,
+    key: &[u8; 32],
+    pairs: &[(&str, serde_json::Value)],
+) -> String {
+    let claims = pam_swiyu::binding::Claims::new(
+        pairs
+            .iter()
+            .map(|(p, v)| (p.split('.').map(String::from).collect(), v.clone()))
+            .collect(),
+    );
+    let claims = pam_swiyu::binding::normalize(&claims).expect("valid claims");
+    let hash = pam_swiyu::binding::mac(key, user, &claims).expect("hmac");
     pam_swiyu::binding::Value {
         kid: kid.to_string(),
         hash,
@@ -545,12 +587,26 @@ mod tests {
     #[test]
     fn value_is_a_parseable_binding_for_the_key() {
         let v = value(USER, "k1", &KEY_K1, GIVEN, FAMILY, BIRTH);
-        assert!(v.starts_with("swiyu1.k1."), "{v}");
+        assert!(v.starts_with("swiyu2.k1."), "{v}");
         let parsed = pam_swiyu::binding::Value::parse(&v).expect("parse");
         assert_eq!(parsed.to_string(), v);
         assert_ne!(v, value(USER, "k1", &KEY_K2, GIVEN, FAMILY, BIRTH));
         assert_ne!(v, value("bob", "k1", &KEY_K1, GIVEN, FAMILY, BIRTH));
-        // Equivalent spellings give the same value (FR-002).
+        // Equivalent spellings give the same value (spec 006 FR-007).
         assert_eq!(v, value(USER, "k1", &KEY_K1, "  ZOË ", FAMILY, BIRTH));
+        // The claim order does not matter (spec 006 FR-003).
+        assert_eq!(
+            v,
+            value_of(
+                USER,
+                "k1",
+                &KEY_K1,
+                &[
+                    ("birth_date", serde_json::json!(BIRTH)),
+                    ("given_name", serde_json::json!(GIVEN)),
+                    ("family_name", serde_json::json!(FAMILY)),
+                ]
+            )
+        );
     }
 }

@@ -43,12 +43,32 @@ The module reads `/etc/security/pam_swiyu.conf` (TOML). The shipped file documen
 A login is granted only when the presented credential belongs to the account. The module computes
 
 ```
-HMAC-SHA256(key, "pam-swiyu binding v1" || 0x00 || username || 0x00 || canonical_json([given_name, family_name, birth_date]))
+HMAC-SHA256(key, "pam-swiyu binding v2" || 0x00 || username || 0x00 || canonical_json(claims))
 ```
 
-and compares it with the value stored after the fourth comma of the account's gecos field (the "other" subfield), in the form `swiyu1.<key id>.<hash>`. Names are normalized first (Unicode NFC, trimmed, inner spaces collapsed, lowercase), so spelling variants of the same name match. The gecos field is world-readable, but the hash is useless without the key.
+and compares it with the value stored after the fourth comma of the account's gecos field (the "other" subfield), in the form `swiyu2.<key id>.<hash>`. The gecos field is world-readable, but the hash is useless without the key.
 
-**Verifier setting.** The module reads the claims from `wallet_response.credential_subject_data` in the verifier's result. The swiyu verifier returns them by default (`ADDITIONAL_AUDIT_INFORMATION_CREDENTIAL_SUBJECT_DATA_ENABLED`); keep that on, and keep `given_name`, `family_name` and `birth_date` in the query.
+**Which claims are bound.** `claims` holds exactly the claims the query file requests, as a JSON array of `[path, value]` pairs sorted by path, for example:
+
+```json
+[[["birth_date"],"1990-04-01"],[["family_name"],"müller"],[["given_name"],"zoë"]]
+```
+
+The order of the claims in the query does not matter. Text values are normalized first (Unicode NFC, trimmed, inner spaces collapsed, lowercase), so spelling variants match. Numbers are bound exactly, with the digits presented and no rounding, and true/false values as presented. A claim that is missing, empty, a list or an object denies the login; request a single field instead, such as `["address", "locality"]`.
+
+The query must request exactly one credential, without `credential_sets` or `claim_sets`, and at least one claim. Each claim path is a list of field names (no index or wildcard). No path may appear twice or lie inside another requested path, such as `["address"]` next to `["address", "locality"]`. Any other query denies every login with a configuration error.
+
+**Choose claims that identify one person.** The binding is only as strong as the claims it covers: anyone whose credential carries the same values can log in to the account. A query that requests only `age_over_18` or `nationality` lets every adult, or every citizen, in. Request claims that together single out one person, such as the given name, family name and birth date, or a document or personal number.
+
+**Text claims are compared loosely.** Every text claim gets the same normalization as names: case and Unicode form do not matter, leading and trailing spaces are dropped, and a run of spaces counts as one. For identifiers this means `AB123` and ` ab123 ` match, while `AB 123` and `AB123` do not. Values are not checked further: a birth date is not validated as a calendar date, because the issuer signs it.
+
+**Issuers and credential types are not part of the hash.** A binding matches any credential from an accepted issuer that carries the same claim values. Accept only issuers that verify those values before issuing, and enroll every account again when you add an issuer or change the requested credential type (`vct_values`). Never accept an issuer that lets people choose their own names or numbers.
+
+**Changing the requested claims** changes every hash: each account must be enrolled again, and until then its login is denied as a mismatch.
+
+**Upgrading from 0.3** (see also [CHANGELOG.md](CHANGELOG.md)). Version 0.4 binds the claims the query requests and uses the new `swiyu2` format. Values made by 0.3 (`swiyu1.…`) are no longer accepted: the login is denied and the log says the binding is from pam-swiyu 0.3. Enroll every account again after the upgrade.
+
+**Verifier setting.** The module reads the claims from `wallet_response.credential_subject_data` in the verifier's result, under the credential id the query requests. The swiyu verifier returns them by default (`ADDITIONAL_AUDIT_INFORMATION_CREDENTIAL_SUBJECT_DATA_ENABLED`); keep that on.
 
 **Enrolling an account.** Run as root:
 
@@ -87,10 +107,10 @@ journalctl -g pam_swiyu               # or: grep pam_swiyu /var/log/auth.log (wi
 | notice | Access granted, or the credential was verified but the account has no binding |
 | warning | The credential does not match the account's binding |
 | warning | The verification failed or timed out |
-| error | Configuration, key file, connection, TLS or protocol problems, unusable claims, a malformed binding or an unknown key id, with the reason |
+| error | Configuration, key file, connection, TLS or protocol problems, unusable claims, a malformed binding, a binding from pam-swiyu 0.3 or an unknown key id, with the reason |
 | debug | Each poll and its result, only with `debug = true` |
 
-Log messages never contain the access token, a key, a binding hash or data from the presented credential.
+Log messages never contain the access token, a key, a binding hash or a value from the presented credential. A reason for unusable claims names the claim path from the query file, such as `claim address.locality is missing`.
 
 ## Supported targets
 
@@ -106,7 +126,7 @@ sudo apt-get install -y rustc cargo rustfmt rust-clippy build-essential libpam0g
 make tools      # installs the pinned cargo-deb, needed only for `make deb`
 ```
 
-- **Rust**: the minimum supported version is 1.93, the `rustc` that Ubuntu 26.04 ships. Ubuntu's own packages are the reference toolchain; rustup works too. An older toolchain stops the build with `pam_swiyu@0.3.1 requires rustc 1.93`.
+- **Rust**: the minimum supported version is 1.93, the `rustc` that Ubuntu 26.04 ships. Ubuntu's own packages are the reference toolchain; rustup works too. An older toolchain stops the build with `pam_swiyu@0.4.0 requires rustc 1.93`.
 - **`libpam0g-dev`**: the module logs through `pam_syslog` and talks to the login program through the PAM conversation, so it links against the system PAM library.
 - **`pkg-config`** and **`libssl-dev`**: HTTPS to the verifier uses the system OpenSSL, so Ubuntu's security updates cover it. The package depends on `libssl3t64`.
 - **`cargo-deb`** and **`lintian`**: needed only to build and check the `.deb`. `make tools` installs the `cargo-deb` version pinned in the `Makefile` (`CARGO_DEB_VERSION`); add `~/.cargo/bin` to your `PATH`.
@@ -142,6 +162,7 @@ Cargo commands take `CARGO_FLAGS`, which is empty by default. CI runs `make <tar
 | `Cargo.lock` | Locked dependency versions (committed) |
 | `Makefile` | The documented commands above |
 | `clippy.toml` | Clippy settings: tests may `unwrap`, `expect` and `panic`; production code may not |
+| `CHANGELOG.md` | Release notes, with what to do when upgrading |
 | `LICENSE` | Apache License 2.0 |
 | `.gitignore` | Keeps build outputs (`target/`, `*.deb`) and local scratch files (`tmp/`) out of git |
 

@@ -2,7 +2,7 @@
 name = "pam_swiyu"
 # The project version. This is the ONLY place it is written: the .deb version,
 # the .deb file name and pam_swiyu_version() are all derived from it.
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 # Minimum supported Rust version: the default `rustc` package of Ubuntu 26.04 LTS (1.93.1).
 rust-version = "1.93"
@@ -23,7 +23,9 @@ ureq = { version = "3.5.2", default-features = false, features = ["native-tls", 
 qrcodegen = "1.8.0"
 # Configuration file (TOML, R6), verifier request and responses (JSON, R1/R2).
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+# arbitrary_precision: a number claim keeps the digits it was presented with, so two
+# different numbers can never hash alike after rounding (spec 006 research R6).
+serde_json = { version = "1.0.154", features = ["arbitrary_precision"] }
 toml = "1.2.3"
 # HMAC-SHA256 and constant-time compare for account binding, from the system OpenSSL that
 # native-tls already links (specs/003-credential-account-binding/research.md R2).
