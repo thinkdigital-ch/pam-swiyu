@@ -2,7 +2,7 @@
 name = "pam_swiyu"
 # The project version. This is the ONLY place it is written: the .deb version,
 # the .deb file name and pam_swiyu_version() are all derived from it.
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 # Minimum supported Rust version: the default `rustc` package of Ubuntu 26.04 LTS (1.93.1).
 rust-version = "1.93"

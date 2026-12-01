@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1
+
+### Fixed
+
+- A test that runs `usermod` could fail at random with "cannot run usermod" when tests ran in parallel. The test scripts are now written so that this cannot happen. No change to the module or `swiyu-enroll`.
+
 ## 0.4.0
 
 **Every account enrolled with 0.3 must be enrolled again.** After the upgrade, a 0.3 binding value (`swiyu1.…`) is refused. The login is denied and the log says "the account binding is from pam-swiyu 0.3: enroll the account again". Run `swiyu-enroll --write <user>` for each account, or store the new value in your directory.
