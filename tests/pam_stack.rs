@@ -444,7 +444,8 @@ impl Drop for TempAccount {
 /// User Story 1 end to end through the real libpam, NSS and `/etc/passwd`: a real account
 /// whose gecos holds the binding logs in as `auth sufficient`, and `pam_setcred` afterwards
 /// succeeds too (sshd ends the session otherwise). A second account bound to someone else is
-/// denied. Adds and removes real accounts, so it runs only as root inside a container (CI).
+/// denied. Five rounds of both run in one process (feature 005). Adds and removes real
+/// accounts, so it runs only as root inside a container (CI).
 #[test]
 fn bound_account_logs_in_through_libpam() {
     let s = support::StandIn::start(
@@ -521,13 +522,17 @@ fn bound_account_logs_in_through_libpam() {
         (auth, cred)
     };
 
-    let (auth, cred) = login(&bound);
-    let (other_auth, _) = login(&other);
+    // Feature 005, US1/AC2: alternate granted and denied logins in one process. Each `pam_end`
+    // unloads what the next `pam_start` loads again, so a crash on unload ends the loop.
+    for _ in 0..5 {
+        let (auth, cred) = login(&bound);
+        let (other_auth, _) = login(&other);
+        assert_eq!(auth, PAM_SUCCESS, "the bound account must be granted");
+        assert_eq!(cred, PAM_SUCCESS, "pam_setcred must succeed after a grant");
+        assert_eq!(
+            other_auth, PAM_AUTH_ERR,
+            "another person's binding must deny"
+        );
+    }
     std::fs::remove_dir_all(&dir).expect("remove temp dir");
-    assert_eq!(auth, PAM_SUCCESS, "the bound account must be granted");
-    assert_eq!(cred, PAM_SUCCESS, "pam_setcred must succeed after a grant");
-    assert_eq!(
-        other_auth, PAM_AUTH_ERR,
-        "another person's binding must deny"
-    );
 }
