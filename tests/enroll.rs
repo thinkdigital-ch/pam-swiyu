@@ -10,7 +10,6 @@ use pam_swiyu::enroll::{self, Args};
 use pam_swiyu::log::{Denial, Level};
 use std::fs;
 use std::io::Cursor;
-use std::os::unix::fs::PermissionsExt;
 use support::{BIRTH, FAMILY, GIVEN, ID, KEY_K1, Reply, Setup, StandIn, USER};
 
 fn args(setup: &Setup) -> Args {
@@ -210,7 +209,7 @@ impl Accounts {
         );
         let record = setup.path("usermod.args");
         let env = setup.path("usermod.env");
-        setup.write(
+        setup.write_script(
             "usermod",
             &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nenv > '{}'\nexit {usermod_exit}\n",
@@ -218,8 +217,6 @@ impl Accounts {
                 env.display()
             ),
         );
-        fs::set_permissions(setup.path("usermod"), fs::Permissions::from_mode(0o700))
-            .expect("chmod");
         Accounts { setup }
     }
     fn write(&self, user: &str, value: &str) -> Result<(), &'static str> {
@@ -331,18 +328,13 @@ fn write_with_the_real_usermod() {
     fs::write(root.join("etc/shadow"), lines("{n}:*:20000:0:99999:7:::\n")).expect("shadow");
     fs::write(root.join("etc/group"), lines("{n}:x:1:\n")).expect("group");
     fs::write(root.join("etc/gshadow"), lines("{n}:*::\n")).expect("gshadow");
-    a.setup.write(
+    a.setup.write_script(
         "usermod-prefix",
         &format!(
             "#!/bin/sh\nexec /usr/sbin/usermod -P '{}' \"$@\"\n",
             root.display()
         ),
     );
-    fs::set_permissions(
-        a.setup.path("usermod-prefix"),
-        fs::Permissions::from_mode(0o700),
-    )
-    .expect("chmod");
 
     let v = a_value();
     enroll::write_gecos(
