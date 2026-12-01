@@ -47,9 +47,32 @@ unsafe extern "C" {
     ) -> c_int;
     /// Runs the service's auth stack.
     pub fn pam_authenticate(pamh: *mut c_void, flags: c_int) -> c_int;
+    /// Runs the service's setcred stack.
+    pub fn pam_setcred(pamh: *mut c_void, flags: c_int) -> c_int;
     /// Ends the transaction; libpam unloads the modules it loaded.
     pub fn pam_end(pamh: *mut c_void, status: c_int) -> c_int;
 }
+
+unsafe extern "C" {
+    /// libc `calloc`: libpam frees conversation responses with `free`.
+    pub fn calloc(n: usize, size: usize) -> *mut c_void;
+    /// libc `strdup`.
+    pub fn strdup(s: *const c_char) -> *mut c_char;
+}
+
+/// `struct pam_response`.
+#[repr(C)]
+pub struct PamResponse {
+    /// The answer, malloc'd.
+    pub resp: *mut c_char,
+    /// Unused, 0.
+    pub retcode: c_int,
+}
+
+/// `PAM_SUCCESS`.
+pub const PAM_SUCCESS: c_int = 0;
+/// `PAM_ESTABLISH_CRED`: the flag sshd passes to `pam_setcred` after a login.
+pub const PAM_ESTABLISH_CRED: c_int = 0x2;
 
 /// `PAM_AUTH_ERR`: authentication denied.
 pub const PAM_AUTH_ERR: c_int = 7;
@@ -64,6 +87,26 @@ pub extern "C" fn refuse_conversation(
     _appdata: *mut c_void,
 ) -> c_int {
     PAM_CONV_ERR
+}
+
+/// A conversation that answers every prompt with an empty line (Enter) and records nothing.
+pub extern "C" fn press_enter(
+    num_msg: c_int,
+    _msg: *mut *const c_void,
+    resp: *mut *mut c_void,
+    _appdata: *mut c_void,
+) -> c_int {
+    let n = usize::try_from(num_msg).expect("num_msg");
+    // SAFETY: libpam passes a valid out pointer for the responses; they are malloc'd, as libpam
+    // requires, and libpam frees them.
+    unsafe {
+        let answers = calloc(n, size_of::<PamResponse>()).cast::<PamResponse>();
+        for i in 0..n {
+            (*answers.add(i)).resp = strdup(c"".as_ptr());
+        }
+        *resp = answers.cast();
+    }
+    PAM_SUCCESS
 }
 
 /// The cdylib that `cargo build` puts in `target/<profile>/libpam_swiyu.so`, found by walking up
